@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@theme {
+  /* EMSI-inspired color palette */
+  --color-background: #F8FAFC;
+  --color-foreground: #0F172A;
+  --color-card: #FFFFFF;
+  --color-card-foreground: #0F172A;
+  --color-popover: #FFFFFF;
+  --color-popover-foreground: #0F172A;
+  --color-primary: #1E3A8A;
+  --color-primary-foreground: #FFFFFF;
+  --color-primary-dark: #1E40AF;
+  --color-secondary: #3B82F6;
+  --color-secondary-foreground: #FFFFFF;
+  --color-accent: #DC2626;
+  --color-accent-foreground: #FFFFFF;
+  --color-muted: #F1F5F9;
+  --color-muted-foreground: #64748B;
+  --color-destructive: #DC2626;
+  --color-destructive-foreground: #FFFFFF;
+  --color-border: #E2E8F0;
+  --color-input: #E2E8F0;
+  --color-ring: #1E3A8A;
+  --color-success: #059669;
+  --color-warning: #D97706;
+  --color-error: #DC2626;
+  --radius: 0.5rem;
+}

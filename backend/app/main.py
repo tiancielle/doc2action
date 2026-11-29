@@ -1,0 +1,614 @@
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+from datetime import timedelta
+import os
+import io
+import zipfile
+import hashlib
+import uuid
+from urllib.parse import quote
+from fastapi.responses import StreamingResponse
+from typing import Optional, List
+
+from app.database import get_db, engine, Base
+from app.models import User, Module, Resource, UserRole, ResourceStatus, DocumentType, ProcessingJob
+from app.schemas import (
+    UserCreate, UserResponse, UserLogin, Token,
+    ModuleCreate, ModuleUpdate, ModuleResponse,
+    ResourceCreate, ResourceUpdate, ResourceResponse, ResourceListResponse,
+    ProcessingJobResponse, DashboardStats
+)
+from app.auth import (
+    verify_password, get_password_hash, create_access_token,
+    get_current_user, require_admin, require_professor_or_admin,
+    settings
+)
+from app.config import settings
+from app.services.processing_service import process_document, retry_processing, ProcessingStatus
+import logging
+
+# Make app loggers (processing pipeline, Gemini classifier) visible in the uvicorn terminal
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+# Create tables
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="Smart Academic Hub API", version="1.0.0")
+
+# CORS configuration
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# Auth endpoints
+@app.post("/api/v1/auth/login", response_model=Token)
+async def login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db)
+):
+    user = db.query(User).filter(User.email == form_data.username).first()
+    if not user or not verify_password(form_data.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password"
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Inactive user"
+        )
+    
+    access_token_expires = timedelta(minutes=settings.access_token_expire_minutes)
+    access_token = create_access_token(
+        data={"sub": user.email}, expires_delta=access_token_expires
+    )
+    
+    return Token(
+        access_token=access_token,
+        user=UserResponse.model_validate(user)
+    )
+
+
+@app.post("/api/v1/auth/logout")
+async def logout():
+    # With HttpOnly cookies, logout is handled by client-side cookie deletion
+    return {"message": "Successfully logged out"}
+
+
+@app.get("/api/v1/auth/me", response_model=UserResponse)
+async def get_current_user_info(current_user: User = Depends(get_current_user)):
+    return UserResponse.model_validate(current_user)
+
+
+# Module endpoints
+@app.get("/api/v1/modules", response_model=List[ModuleResponse])
+async def get_modules(
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db)
+):
+    modules = db.query(Module).offset(skip).limit(limit).all()
+    return [_module_response(db, m) for m in modules]
+
+
+def _module_response(db: Session, module: Module) -> ModuleResponse:
+    response = ModuleResponse.model_validate(module)
+    response.resource_count = db.query(Resource).filter(
+        Resource.module_id == module.id, Resource.status == ResourceStatus.PUBLISHED
+    ).count()
+    return response
+
+
+@app.get("/api/v1/modules/{module_id}", response_model=ModuleResponse)
+async def get_module(module_id: int, db: Session = Depends(get_db)):
+    module = db.query(Module).filter(Module.id == module_id).first()
+    if not module:
+        raise HTTPException(status_code=404, detail="Module not found")
+    return _module_response(db, module)
+
+
+@app.post("/api/v1/modules", response_model=ModuleResponse)
+async def create_module(
+    module: ModuleCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin)
+):
+    if module.code and db.query(Module).filter(Module.code == module.code).first():
+        raise HTTPException(status_code=400, detail=f"Un module avec le code {module.code} existe déjà")
+    db_module = Module(**module.model_dump())
+    db.add(db_module)
+    db.commit()
+    db.refresh(db_module)
+    return ModuleResponse.model_validate(db_module)
+
+
+@app.patch("/api/v1/modules/{module_id}", response_model=ModuleResponse)
+async def update_module(
+    module_id: int,
+    module_update: ModuleUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin)
+):
+    db_module = db.query(Module).filter(Module.id == module_id).first()
+    if not db_module:
+        raise HTTPException(status_code=404, detail="Module not found")
+    
+    updates = module_update.model_dump(exclude_unset=True)
+    if updates.get("code") and db.query(Module).filter(Module.code == updates["code"], Module.id != module_id).first():
+        raise HTTPException(status_code=400, detail=f"Un module avec le code {updates['code']} existe déjà")
+    for field, value in updates.items():
+        setattr(db_module, field, value)
+    
+    db.commit()
+    db.refresh(db_module)
+    return ModuleResponse.model_validate(db_module)
+
+
+@app.delete("/api/v1/modules/{module_id}")
+async def delete_module(
+    module_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin)
+):
+    db_module = db.query(Module).filter(Module.id == module_id).first()
+    if not db_module:
+        raise HTTPException(status_code=404, detail="Module not found")
+    
+    # Check if module has resources
+    resource_count = db.query(Resource).filter(Resource.module_id == module_id).count()
+    if resource_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Impossible de supprimer : ce module contient {resource_count} ressource(s). Déplacez-les d'abord."
+        )
+    
+    db.delete(db_module)
+    db.commit()
+    return {"message": "Module deleted successfully"}
+
+
+# Resource endpoints
+@app.get("/api/v1/resources", response_model=List[ResourceListResponse])
+async def get_resources(
+    skip: int = 0,
+    limit: int = 100,
+    module_id: Optional[int] = None,
+    document_type: Optional[DocumentType] = None,
+    status: Optional[ResourceStatus] = None,
+    search: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    query = db.query(Resource).join(User, Resource.uploaded_by_id == User.id).outerjoin(Module, Resource.module_id == Module.id)
+    
+    # Students only see published resources
+    if current_user.role == UserRole.STUDENT:
+        query = query.filter(Resource.status == ResourceStatus.PUBLISHED)
+    
+    if module_id:
+        query = query.filter(Resource.module_id == module_id)
+    if document_type:
+        query = query.filter(Resource.document_type == document_type)
+    if status:
+        query = query.filter(Resource.status == status)
+    if search:
+        query = query.filter(Resource.title.contains(search))
+    
+    resources = query.offset(skip).limit(limit).all()
+    
+    result = []
+    for r in resources:
+        r_dict = ResourceListResponse.model_validate(r).model_dump()
+        r_dict['uploader_name'] = r.uploader.full_name
+        if r.module:
+            r_dict['module_name'] = r.module.name
+        result.append(ResourceListResponse(**r_dict))
+    
+    return result
+
+
+@app.get("/api/v1/resources/{resource_id}", response_model=ResourceListResponse)
+async def get_resource(
+    resource_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    
+    # Students can only access published resources
+    if current_user.role == UserRole.STUDENT and resource.status != ResourceStatus.PUBLISHED:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    response = ResourceListResponse.model_validate(resource)
+    response.uploader_name = resource.uploader.full_name if resource.uploader else None
+    response.module_name = resource.module.name if resource.module else None
+    return response
+
+
+@app.post("/api/v1/resources", response_model=ResourceResponse)
+async def create_resource(
+    title: str = Form(...),
+    description: Optional[str] = Form(None),
+    document_type: Optional[DocumentType] = Form(None),
+    module_id: Optional[int] = Form(None),
+    file: UploadFile = File(...),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_professor_or_admin)
+):
+    # Validate file type
+    if file.content_type not in ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]:
+        raise HTTPException(status_code=400, detail="Only PDF and DOCX files are allowed")
+    
+    # Validate file size
+    file_content = await file.read()
+    if len(file_content) > settings.max_upload_size:
+        raise HTTPException(status_code=400, detail="File too large")
+    
+    # Calculate SHA256
+    file_sha256 = hashlib.sha256(file_content).hexdigest()
+    
+    # Check for duplicate
+    existing = db.query(Resource).filter(Resource.file_sha256 == file_sha256).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Duplicate file detected")
+    
+    # Generate unique filename
+    file_extension = os.path.splitext(file.filename)[1]
+    stored_filename = f"{uuid.uuid4()}{file_extension}"
+    file_path = os.path.join(settings.upload_dir, stored_filename)
+    
+    # Save file
+    with open(file_path, "wb") as f:
+        f.write(file_content)
+    
+    # Create resource record
+    resource = Resource(
+        title=title,
+        description=description,
+        original_filename=file.filename,
+        stored_filename=stored_filename,
+        file_path=file_path,
+        file_size=len(file_content),
+        mime_type=file.content_type,
+        file_sha256=file_sha256,
+        document_type=document_type,
+        module_id=module_id,
+        uploaded_by_id=current_user.id,
+        status=ResourceStatus.RECEIVED,
+        review_required=True
+    )
+    
+    db.add(resource)
+    db.commit()
+    db.refresh(resource)
+
+    # Don't auto-process - let user manually trigger analysis
+    # background_tasks.add_task(process_document, db, resource.id)
+
+    return ResourceResponse.model_validate(resource)
+
+
+@app.patch("/api/v1/resources/{resource_id}", response_model=ResourceResponse)
+async def update_resource(
+    resource_id: int,
+    resource_update: ResourceUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    
+    # Only uploader or admin can edit
+    if current_user.role != UserRole.ADMIN and resource.uploaded_by_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    for field, value in resource_update.model_dump(exclude_unset=True).items():
+        setattr(resource, field, value)
+    
+    db.commit()
+    db.refresh(resource)
+    return ResourceResponse.model_validate(resource)
+
+
+@app.delete("/api/v1/resources/{resource_id}")
+async def delete_resource(
+    resource_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    
+    # Only uploader or admin can delete
+    if current_user.role != UserRole.ADMIN and resource.uploaded_by_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    # Delete file
+    if os.path.exists(resource.file_path):
+        os.remove(resource.file_path)
+    
+    db.delete(resource)
+    db.commit()
+    return {"message": "Resource deleted successfully"}
+
+
+@app.get("/api/v1/resources/{resource_id}/download")
+async def download_resource(
+    resource_id: int,
+    inline: bool = False,  # inline=true: open in the browser (preview) instead of downloading
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    
+    # Students can only download published resources
+    if current_user.role == UserRole.STUDENT and resource.status != ResourceStatus.PUBLISHED:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    if not os.path.exists(resource.file_path):
+        raise HTTPException(status_code=404, detail="File not found")
+    
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        resource.file_path,
+        filename=resource.original_filename,
+        media_type=resource.mime_type,
+        content_disposition_type="inline" if inline else "attachment",
+    )
+
+
+# Module ZIP download: every published resource of the module, one folder per document type
+DOCUMENT_TYPE_FOLDERS = {
+    DocumentType.COURS: "Cours", DocumentType.TD: "TD", DocumentType.TP: "TP",
+    DocumentType.PROJET: "Projets", DocumentType.EXAMEN_BLANC: "Examens blancs", DocumentType.AUTRE: "Autres",
+}
+
+
+@app.get("/api/v1/modules/{module_id}/download")
+def download_module(
+    module_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    module = db.query(Module).filter(Module.id == module_id).first()
+    if not module:
+        raise HTTPException(status_code=404, detail="Module not found")
+
+    resources = db.query(Resource).filter(
+        Resource.module_id == module_id, Resource.status == ResourceStatus.PUBLISHED
+    ).all()
+    files = [r for r in resources if os.path.exists(r.file_path)]
+    if not files:
+        raise HTTPException(status_code=404, detail="Aucune ressource publiée à télécharger dans ce module")
+
+    buffer = io.BytesIO()
+    used_names = set()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for r in files:
+            folder = DOCUMENT_TYPE_FOLDERS.get(r.document_type, "Autres")
+            name = f"{folder}/{r.original_filename}"
+            base, ext = os.path.splitext(name)
+            counter = 2
+            while name in used_names:  # two files with the same original name
+                name = f"{base} ({counter}){ext}"
+                counter += 1
+            used_names.add(name)
+            archive.write(r.file_path, name)
+    buffer.seek(0)
+
+    zip_name = f"{module.code or 'module'}_{module.name}.zip".replace(" ", "_")
+    return StreamingResponse(
+        buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(zip_name)}"},
+    )
+
+
+# User management (admin)
+@app.get("/api/v1/users", response_model=List[UserResponse])
+def list_users(db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
+    return [UserResponse.model_validate(u) for u in db.query(User).order_by(User.id).all()]
+
+
+@app.post("/api/v1/users", response_model=UserResponse)
+def create_user(user: UserCreate, db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
+    if db.query(User).filter(User.email == user.email).first():
+        raise HTTPException(status_code=400, detail="Un utilisateur avec cet email existe déjà")
+    if len(user.password) < 6:
+        raise HTTPException(status_code=400, detail="Le mot de passe doit contenir au moins 6 caractères")
+    db_user = User(
+        full_name=user.full_name, email=user.email, role=user.role,
+        hashed_password=get_password_hash(user.password), is_active=True,
+    )
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return UserResponse.model_validate(db_user)
+
+
+@app.delete("/api/v1/users/{user_id}")
+def delete_user(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_admin)):
+    db_user = db.query(User).filter(User.id == user_id).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if db_user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Vous ne pouvez pas supprimer votre propre compte")
+    if db.query(Resource).filter(Resource.uploaded_by_id == user_id).count() > 0:
+        # keep resources' authorship intact: deactivate instead of deleting
+        db_user.is_active = False
+        db.commit()
+        return {"message": "Utilisateur désactivé (il a déposé des ressources)"}
+    db.delete(db_user)
+    db.commit()
+    return {"message": "Utilisateur supprimé"}
+
+
+# Dashboard endpoint
+@app.get("/api/v1/dashboard/stats", response_model=DashboardStats)
+async def get_dashboard_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    total_resources = db.query(Resource).count()
+    published_resources = db.query(Resource).filter(Resource.status == ResourceStatus.PUBLISHED).count()
+    pending_review = db.query(Resource).filter(Resource.status == ResourceStatus.AWAITING_REVIEW).count()
+    total_modules = db.query(Module).count()
+    
+    return DashboardStats(
+        total_resources=total_resources,
+        published_resources=published_resources,
+        pending_review=pending_review,
+        total_modules=total_modules
+    )
+
+
+# Processing job endpoints
+@app.get("/api/v1/processing/jobs", response_model=List[ProcessingJobResponse])
+async def get_processing_jobs(
+    skip: int = 0,
+    limit: int = 100,
+    status: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    query = db.query(ProcessingJob)
+    
+    # Students cannot see processing jobs
+    if current_user.role == UserRole.STUDENT:
+        return []
+    
+    if status:
+        query = query.filter(ProcessingJob.status == status)
+    
+    jobs = query.offset(skip).limit(limit).all()
+    return [ProcessingJobResponse.model_validate(j) for j in jobs]
+
+
+@app.get("/api/v1/processing/jobs/{job_id}", response_model=ProcessingJobResponse)
+async def get_processing_job(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_professor_or_admin)
+):
+    job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Processing job not found")
+    return ProcessingJobResponse.model_validate(job)
+
+
+@app.post("/api/v1/processing/jobs/{job_id}/retry", response_model=ProcessingJobResponse)
+def retry_processing_job(  # sync: runs in threadpool, Gemini call is blocking
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_professor_or_admin)
+):
+    job = retry_processing(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Processing job not found or cannot be retried")
+    return ProcessingJobResponse.model_validate(job)
+
+
+# Review queue endpoints
+@app.get("/api/v1/review-queue", response_model=List[ResourceListResponse])
+async def get_review_queue(
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_professor_or_admin)
+):
+    query = db.query(Resource).join(User, Resource.uploaded_by_id == User.id).outerjoin(Module, Resource.module_id == Module.id)
+    query = query.filter(Resource.status == ResourceStatus.AWAITING_REVIEW)
+    
+    resources = query.offset(skip).limit(limit).all()
+    
+    result = []
+    for r in resources:
+        r_dict = ResourceListResponse.model_validate(r).model_dump()
+        r_dict['uploader_name'] = r.uploader.full_name
+        if r.module:
+            r_dict['module_name'] = r.module.name
+        result.append(ResourceListResponse(**r_dict))
+    
+    return result
+
+
+@app.post("/api/v1/resources/{resource_id}/approve")
+async def approve_resource(
+    resource_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_professor_or_admin)
+):
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    
+    # Apply AI suggestion or keep current values
+    if resource.predicted_module_id:
+        resource.module_id = resource.predicted_module_id
+    if resource.document_type:
+        pass  # Keep the AI-suggested type
+    
+    resource.status = ResourceStatus.PUBLISHED
+    resource.review_required = False
+    db.commit()
+    
+    return {"message": "Resource approved and published"}
+
+
+@app.post("/api/v1/resources/{resource_id}/reject")
+async def reject_resource(
+    resource_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_professor_or_admin)
+):
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+
+    resource.status = ResourceStatus.REJECTED
+    resource.review_required = False
+    db.commit()
+
+    return {"message": "Resource rejected"}
+
+
+@app.post("/api/v1/resources/{resource_id}/analyze", response_model=ResourceResponse)
+def analyze_resource(  # sync: runs in threadpool, Gemini call is blocking
+    resource_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_professor_or_admin)
+):
+    """Manually trigger AI analysis for a resource"""
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+
+    # Trigger processing
+    job = process_document(db, resource_id)
+
+    if job is None or job.status in (ProcessingStatus.FAILED, ProcessingStatus.DUPLICATE):
+        detail = (job.error_message or job.current_step) if job else "Processing could not start"
+        raise HTTPException(status_code=502, detail=f"Analyse échouée : {detail}")
+
+    db.refresh(resource)
+    return ResourceResponse.model_validate(resource)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
