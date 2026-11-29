@@ -1,0 +1,10 @@
+fastapi>=0.110
+uvicorn[standard]
+python-multipart
+pydantic>=2
+google-genai>=1.0
+pypdf
+python-docx
+dateparser
+pytest
+httpx

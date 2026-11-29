@@ -1,0 +1,10 @@
+---
+description: LifeOS AI architecture and rules
+alwaysApply: true
+---
+- Backend: FastAPI (`api.py`) over `core.py` (SQLite, planner, conflicts) and `pipeline.py` (LLM extraction + validation).
+- Frontend: React 18 + Vite in `frontend/`. `src/App.jsx` uses `React.createElement` (aliased `h`), no JSX in that file; keep that style or migrate fully.
+- Design rule: generative AI is used ONLY for extraction. Dates, priority, dedup, conflicts, planning, export stay deterministic and tested.
+- Never write to the calendar/DB without human approval (Review modal -> POST /api/approve).
+- Colors: white/blue gradients, red only for urgent. No emojis in the UI; icons are inline SVG paths in `P` in App.jsx.
+- Add a test in `test_api.py` / `test_core.py` for every new backend rule. Run `uv run pytest -q`.
