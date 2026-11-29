@@ -2,6 +2,13 @@
 
 Plateforme de gestion des ressources pédagogiques full-stack avec Next.js frontend et FastAPI backend.
 
+## ⚙️ Automatisation n8n
+
+Le dossier [`n8n/`](n8n/) contient **doc2action**, le workflow n8n du projet. Il combine la classification de documents par Gemini (SAHub) et l'extraction d'échéances avec citation et validation déterministe (LifeOS) :
+formulaire PDF → extraction du texte → Gemini (JSON structuré) → validation → Google Sheets (journal) + Google Calendar (événements).
+
+Installation, credentials et utilisation : voir [n8n/README.md](n8n/README.md).
+
 ## 🏗️ Architecture
 
 ```
