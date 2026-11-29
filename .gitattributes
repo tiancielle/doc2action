@@ -1,0 +1,5 @@
+# Fichiers binaires : jamais de conversion de fins de ligne ni de diff texte
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary

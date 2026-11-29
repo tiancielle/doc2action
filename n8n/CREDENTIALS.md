@@ -15,7 +15,8 @@
 
 | Nom | Où | Valeur par défaut | Rôle |
 |---|---|---|---|
-| `MODEL` | nœud `Construire la requête Gemini` | `gemini-3.6-flash` | Modèle Gemini utilisé |
+| `MODEL` | nœud `Construire la requête Gemini` | `gemini-2.5-flash` | Modèle Gemini utilisé |
+| `CONFIANCE_MIN` | nœud `Valider les actions (logique LifeOS)` | `0.6` | Seuil de confiance en dessous duquel une action n'est pas planifiée |
 | `MODULES` | nœud `Construire la requête Gemini` | liste des modules EMSI | Catégories possibles pour la classification |
 | `TZ` | nœuds Code | `Africa/Casablanca` | Fuseau de résolution des dates |
 | Fuseau du workflow | Workflow → Settings → Timezone | `Africa/Casablanca` | Heure des événements Calendar |
@@ -37,7 +38,7 @@
    ```powershell
    $key = "VOTRE_CLE"
    $body = '{"contents":[{"parts":[{"text":"Reply only: OK"}]}]}'
-   Invoke-RestMethod -Method Post -Uri "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent" -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $body
+   Invoke-RestMethod -Method Post -Uri "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent" -Headers @{ "x-goog-api-key" = $key } -ContentType "application/json" -Body $body
    ```
    Une erreur 503 indique une surcharge temporaire : la clé est acceptée. Une erreur 401 indique une clé invalide.
 

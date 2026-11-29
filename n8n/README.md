@@ -38,8 +38,10 @@ flowchart LR
 | ⑦ Résultat | — | échéances visibles dans le calendrier (rappels natifs) et historique traçable dans le Sheet |
 
 ### Pourquoi c'est « traçable » et « fiable »
-- Chaque action contient une **citation exacte** du document source. Le workflow vérifie qu'elle existe vraiment dans le texte : si l'IA l'a inventée, l'action est marquée `citation_absente_du_texte`, son statut passe à `a_verifier`, et elle **n'est pas ajoutée au calendrier**.
-- Les dates relatives (« vendredi prochain ») sont résolues par l'IA à partir de la date du jour, puis **revérifiées** (format, date passée).
+- Chaque action contient une **citation exacte** du document source. Le workflow vérifie qu'elle existe vraiment dans le texte (comparaison insensible à la casse, aux accents, aux espaces et aux apostrophes ou guillemets typographiques) : si l'IA l'a inventée, l'action est marquée `citation_absente_du_texte`, son statut passe à `a_verifier`, et elle **n'est pas ajoutée au calendrier**.
+- De même, une action dont la **confiance est inférieure à 0,6** est marquée `confiance_faible` et `a_verifier`, et n'est pas ajoutée au calendrier. Seules les actions sûres (citation vérifiée et confiance ≥ 0,6) y sont ajoutées.
+- Les dates relatives (« vendredi prochain ») sont résolues par l'IA à partir de la date du jour, puis **revérifiées** (format, date passée). Une échéance n'est « en retard » que si son jour est passé, ou si son heure explicite est passée.
+- Une échéance avec heure devient un événement horaire ; une échéance sans heure devient un événement **journée entière**.
 - Chaque ligne du journal garde la source, le module, la citation, la confiance et les flags.
 - Les doublons sont éliminés : même titre, même jour et même module.
 
@@ -49,11 +51,11 @@ flowchart LR
 
 | Élément | Version utilisée / recommandée |
 |---|---|
-| n8n | 1.x récent (testé en local) |
+| n8n | 2.x (testé avec 2.18.5) |
 | Node.js (si installation `npx`) | 20 ou supérieur |
 | Docker (alternative) | Docker Desktop récent |
 | Système | Windows 11 (fonctionne aussi sous macOS et Linux) |
-| IA | Google Gemini API, modèle `gemini-3.6-flash` (modifiable) |
+| IA | Google Gemini API, modèle `gemini-2.5-flash` (modifiable) |
 | Services externes | Google Sheets, Google Calendar |
 | Fuseau du workflow | `Africa/Casablanca` (réglé dans les paramètres du workflow) |
 
@@ -80,13 +82,14 @@ Ouvrez ensuite http://localhost:5678 et créez le compte propriétaire local.
 
 ### 4.2 Importer le workflow
 1. Dans n8n, ouvrez **Workflows**, cliquez sur **⋯**, puis **Import from File** et choisissez `doc2action_workflow.json`.
+   En ligne de commande (depuis la racine du dépôt) : `npx n8n import:workflow --input=n8n\doc2action_workflow.json`. Le workflow a l'id fixe `doc2action0001` : réimporter le fichier met à jour le même workflow au lieu d'en créer un doublon.
 2. Créez les 3 credentials décrits dans [CREDENTIALS.md](CREDENTIALS.md), puis sélectionnez-les dans les nœuds correspondants.
 
 ### 4.3 Préparer le Google Sheet
 1. Créez un Google Sheet avec un onglet nommé **`Journal`**.
 2. Dans la ligne 1, collez exactement ces en-têtes (une colonne chacun), ou importez `journal_entetes.csv` :
 ```
-date_traitement,source,module,resume,type,titre,echeance,priorite,citation,citation_verifiee,confiance,flags,statut,planifiable,debut,fin
+date_traitement,source,module,resume,type,titre,echeance,priorite,citation,citation_verifiee,confiance,flags,statut,planifiable,journee_entiere,debut,fin
 ```
 3. Copiez l'URL du Sheet et collez-la dans le champ **Document** du nœud `Journal Google Sheets`.
 
@@ -112,9 +115,9 @@ Dans le nœud `Construire la requête Gemini`, en haut du code :
 | `No binary field 'Document'` | Ouvrez la dernière exécution, regardez l'onglet *Binary* du formulaire et reportez le nom exact dans le nœud `Extraire le texte du PDF`. |
 | `Texte vide ou trop court` | Le PDF est scanné (image) : utilisez un PDF qui contient du texte. |
 | Erreur 401 Gemini | La clé est mal copiée ou l'en-tête n'est pas `x-goog-api-key`. Voir CREDENTIALS.md. |
-| Erreur 404 Gemini | Le modèle n'existe pas : changez `MODEL` (ex : `gemini-3.5-flash`). |
+| Erreur 404 Gemini | Le modèle n'existe pas : changez `MODEL` (ex : `gemini-2.5-flash`). |
 | Erreur 429 / 503 Gemini | Quota ou surcharge : le nœud réessaie déjà 4 fois. Sinon, attendez ou changez de modèle. |
-| Rien dans le calendrier | Vérifiez la colonne `planifiable` du journal : `non` si la date est absente ou passée, si la citation n'a pas été vérifiée, ou si c'est une simple `info`. |
+| Rien dans le calendrier | Vérifiez la colonne `planifiable` du journal : `non` si la date est absente ou passée, si la citation n'a pas été vérifiée, si la confiance est inférieure à 0,6, ou si c'est une simple `info`. |
 | Erreur OAuth Google `redirect_uri_mismatch` | L'URI de redirection doit être exactement celle affichée par n8n. Voir CREDENTIALS.md. |
 
 ## 7. Fichiers
