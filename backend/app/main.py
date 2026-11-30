@@ -1,25 +1,28 @@
-from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
-from datetime import timedelta
+from datetime import datetime, timedelta
 import os
 import io
+import hmac
 import zipfile
 import hashlib
 import uuid
 from urllib.parse import quote
 from fastapi.responses import StreamingResponse
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 from app.database import get_db, engine, Base
-from app.models import User, Module, Resource, UserRole, ResourceStatus, DocumentType, ProcessingJob
+from app.models import User, Module, Resource, UserRole, ResourceStatus, DocumentType, ProcessingJob, Action
 from app.schemas import (
     UserCreate, UserResponse, UserLogin, Token,
     ModuleCreate, ModuleUpdate, ModuleResponse,
     ResourceCreate, ResourceUpdate, ResourceResponse, ResourceListResponse,
-    ProcessingJobResponse, DashboardStats
+    ProcessingJobResponse, DashboardStats,
+    N8nActionsPayload, ActionResponse, ActionUpdate,
 )
+from app.services.actions_service import matches_filter, priorite, sort_key, sync_actions
 from app.auth import (
     verify_password, get_password_hash, create_access_token,
     get_current_user, require_admin, require_professor_or_admin,
@@ -339,7 +342,8 @@ async def delete_resource(
     # Delete file
     if os.path.exists(resource.file_path):
         os.remove(resource.file_path)
-    
+
+    db.query(Action).filter(Action.resource_id == resource_id).delete()  # SQLite does not enforce ON DELETE CASCADE
     db.delete(resource)
     db.commit()
     return {"message": "Resource deleted successfully"}
@@ -607,6 +611,91 @@ def analyze_resource(  # sync: runs in threadpool, Gemini call is blocking
 
     db.refresh(resource)
     return ResourceResponse.model_validate(resource)
+
+
+# Actions: échéances extraites par le workflow n8n doc2action (logique LifeOS)
+def _action_response(a: Action, now: datetime) -> ActionResponse:
+    response = ActionResponse.model_validate(a)
+    response.priorite = priorite(a.echeance, a.heure_connue, now)  # depends on today: recomputed on read
+    response.resource_title = a.resource.title if a.resource else None
+    response.module_name = a.module.name if a.module else None
+    return response
+
+
+def _visible_actions_query(db: Session, current_user: User):
+    query = db.query(Action).join(Resource, Action.resource_id == Resource.id)
+    if current_user.role == UserRole.STUDENT:  # same rule as the resources: published only
+        query = query.filter(Resource.status == ResourceStatus.PUBLISHED)
+    return query
+
+
+@app.post("/api/v1/integrations/n8n/actions")
+def receive_n8n_actions(
+    payload: N8nActionsPayload,
+    x_doc2action_token: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Retour du workflow n8n : remplace les actions du document (idempotent), protégé par X-Doc2action-Token."""
+    expected = settings.n8n_webhook_token
+    if not expected:
+        raise HTTPException(status_code=503, detail="Intégration n8n non configurée (N8N_WEBHOOK_TOKEN vide)")
+    if not x_doc2action_token or not hmac.compare_digest(x_doc2action_token, expected):
+        raise HTTPException(status_code=401, detail="Jeton X-Doc2action-Token invalide")
+    resource = db.query(Resource).filter(Resource.id == payload.resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    result = sync_actions(db, resource, payload.actions)
+    logging.getLogger(__name__).info(f"n8n -> SAHub : ressource {resource.id}, actions {result}")
+    return {"resource_id": resource.id, **result}
+
+
+@app.get("/api/v1/resources/{resource_id}/actions", response_model=List[ActionResponse])
+def get_resource_actions(
+    resource_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    resource = db.query(Resource).filter(Resource.id == resource_id).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    if current_user.role == UserRole.STUDENT and resource.status != ResourceStatus.PUBLISHED:
+        raise HTTPException(status_code=403, detail="Access denied")
+    now = datetime.now()
+    actions = db.query(Action).filter(Action.resource_id == resource_id).all()
+    return [_action_response(a, now) for a in sorted(actions, key=sort_key)]
+
+
+@app.get("/api/v1/actions", response_model=List[ActionResponse])
+def list_actions(
+    filtre: Optional[Literal["a_venir", "urgent", "a_verifier"]] = None,
+    module_id: Optional[int] = None,
+    limit: int = 200,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Toutes les échéances visibles, triées par date. Filtres : a_venir, urgent, a_verifier."""
+    query = _visible_actions_query(db, current_user)
+    if module_id:
+        query = query.filter(Action.module_id == module_id)
+    now = datetime.now()
+    actions = [a for a in query.all() if matches_filter(a, filtre, now)]
+    return [_action_response(a, now) for a in sorted(actions, key=sort_key)[:limit]]
+
+
+@app.patch("/api/v1/actions/{action_id}", response_model=ActionResponse)
+def update_action(
+    action_id: int,
+    update: ActionUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    action = _visible_actions_query(db, current_user).filter(Action.id == action_id).first()
+    if not action:
+        raise HTTPException(status_code=404, detail="Action not found")
+    action.fait = update.fait
+    db.commit()
+    db.refresh(action)
+    return _action_response(action, datetime.now())
 
 
 if __name__ == "__main__":

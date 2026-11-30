@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 from app.models import Resource, Module, ProcessingJob, ResourceStatus, DocumentType
 from app.services.document_extractor import extract_text, ExtractionResult
 from app.services.gemini_classifier import ClassificationRequest, classifier
+from app.services.n8n_client import notify_document_classified
 from app.config import settings
 from datetime import datetime
 import logging
@@ -169,6 +170,13 @@ def process_document(db: Session, resource_id: int) -> ProcessingJob:
 
         logger.info(f"[job {job.id}] Processing completed for resource {resource_id}: "
                     f"job={job.status}, resource={resource.status.value}, confidence={classification.confidence}")
+
+        # Step 4: hand the document to n8n (actions layer, LifeOS logic) in the background; never blocking
+        try:
+            module = resource.module or resource.predicted_module
+            notify_document_classified(resource, module.name if module else None)
+        except Exception as e:  # the document stays classified whatever happens
+            logger.warning(f"Envoi à n8n impossible pour la ressource {resource_id}: {e}")
         return job
         
     except Exception as e:

@@ -8,8 +8,10 @@ import { Badge } from "@/components/ui/badge";
 import { deleteResource, downloadResource, getResourceById, getResourcePreviewUrl } from "@/services/resource-service";
 import { getAllModules } from "@/services/module-service";
 import { ClassifyControls } from "@/components/resources/classify-controls";
-import { AcademicModule, Resource } from "@/lib/types";
-import { FileText, Download, Calendar, HardDrive, User, ArrowLeft, Edit, Trash2 } from "lucide-react";
+import { ActionItem } from "@/components/actions/action-item";
+import { getResourceActions, setActionDone } from "@/services/action-service";
+import { AcademicModule, DeadlineAction, Resource } from "@/lib/types";
+import { FileText, Download, Calendar, CalendarClock, HardDrive, User, ArrowLeft, Edit, Trash2, RefreshCw } from "lucide-react";
 import { formatResourceType, formatDate, formatFileSize } from "@/lib/utils";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -28,6 +30,8 @@ export default function ResourceDetailPage() {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [classifying, setClassifying] = useState(false);
+  const [actions, setActions] = useState<DeadlineAction[]>([]);
+  const [loadingActions, setLoadingActions] = useState(false);
 
   useEffect(() => {
     loadResource();
@@ -52,6 +56,27 @@ export default function ResourceDetailPage() {
     const data = await getResourceById(resourceId);
     setResource(data || null);
     getAllModules().then(setModules).catch(() => setModules([]));
+    if (data) loadActions();
+  };
+
+  const loadActions = async () => {
+    setLoadingActions(true);
+    try {
+      setActions(await getResourceActions(resourceId));
+    } catch {
+      setActions([]);
+    } finally {
+      setLoadingActions(false);
+    }
+  };
+
+  const handleToggleDone = async (action: DeadlineAction, fait: boolean) => {
+    try {
+      const updated = await setActionDone(action.id, fait);
+      setActions((list) => list.map((a) => (a.id === action.id ? updated : a)));
+    } catch (error: any) {
+      toast.error(error.message || "Mise à jour impossible");
+    }
   };
 
   const handleDownload = async () => {
@@ -177,6 +202,35 @@ export default function ResourceDetailPage() {
                   {downloading ? "Téléchargement…" : "Télécharger le document"}
                 </Button>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="flex items-center gap-2">
+                  <CalendarClock className="h-5 w-5 text-primary" />
+                  Échéances détectées
+                </CardTitle>
+                <Button variant="ghost" size="sm" onClick={loadActions} disabled={loadingActions}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${loadingActions ? "animate-spin" : ""}`} />
+                  Actualiser
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {actions.length === 0 ? (
+                <p className="text-sm text-text-secondary">
+                  Aucune échéance détectée pour ce document. Après « Analyser », le workflow n8n les extrait en
+                  quelques secondes : cliquez sur « Actualiser ».
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {actions.map((action) => (
+                    <ActionItem key={action.id} action={action} onToggleDone={handleToggleDone} />
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
 

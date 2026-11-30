@@ -118,6 +118,40 @@ class ProcessingJobResponse(BaseModel):
         from_attributes = True
 
 
+# Actions (échéances extraites par n8n / logique LifeOS)
+class N8nActionsPayload(BaseModel):
+    """Corps envoyé par n8n : les lignes du nœud de validation, telles quelles."""
+    resource_id: int
+    actions: list[dict] = Field(default_factory=list)
+
+
+class ActionResponse(BaseModel):
+    id: int
+    resource_id: int
+    module_id: Optional[int] = None
+    type: str
+    titre: str
+    echeance: Optional[datetime] = None
+    heure_connue: bool
+    priorite: str
+    citation: Optional[str] = None
+    citation_verifiee: bool
+    confiance: Optional[float] = None
+    flags: Optional[str] = None
+    statut: str
+    fait: bool
+    created_at: Optional[datetime] = None
+    resource_title: Optional[str] = None
+    module_name: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ActionUpdate(BaseModel):
+    fait: bool
+
+
 # Dashboard Stats
 class DashboardStats(BaseModel):
     total_resources: int

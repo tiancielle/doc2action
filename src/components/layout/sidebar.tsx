@@ -12,6 +12,7 @@ import {
   Activity,
   CheckCircle,
   BookOpen,
+  CalendarClock,
   Settings,
   User,
   LogOut,
@@ -25,6 +26,7 @@ import { useState } from "react";
 const navigationItems = [
   { href: "/dashboard", label: "Tableau de bord", icon: LayoutDashboard, visibleTo: ["student", "professor", "admin"] },
   { href: "/resources", label: "Ressources", icon: FileText, visibleTo: ["student", "professor", "admin"] },
+  { href: "/echeances", label: "Échéances", icon: CalendarClock, visibleTo: ["student", "professor", "admin"] },
   { href: "/search", label: "Recherche intelligente", icon: Search, visibleTo: ["student", "professor", "admin"] },
   { href: "/upload", label: "Dépôts et traitements", icon: Upload, visibleTo: ["professor", "admin"] },
   { href: "/processing", label: "Dépôts et traitements", icon: Activity, visibleTo: ["professor", "admin"] },

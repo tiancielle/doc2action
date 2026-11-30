@@ -14,28 +14,41 @@ Projet réalisé en binôme : fusion de **SAHub** (dépôt et classification de 
 
 ## 1. Schéma de l'architecture
 
+Le workflow a **deux points d'entrée** qui rejoignent le même pipeline :
+- **SAHub** (chemin principal) : un professeur dépose un document dans SAHub et clique sur « Analyser ». SAHub extrait le texte, classe le document par module avec Gemini, puis l'envoie au webhook n8n en tâche de fond. n8n renvoie ensuite les actions à SAHub, qui les affiche (page `/echeances`, page du document, tableau de bord).
+- **Formulaire n8n** (autonome) : dépôt direct d'un PDF, sans SAHub. Les actions vont dans le Sheet et l'agenda, mais pas dans SAHub.
+
 ```mermaid
 flowchart LR
-    A["① Déclencheur<br/>Formulaire n8n<br/>(dépôt d'un PDF)"] -->|fichier binaire| B["② Traitement<br/>Extraction du texte PDF<br/>+ nettoyage"]
-    B -->|texte, nom du fichier| C["③ Construction du prompt<br/>date du jour, fuseau,<br/>liste des modules, schéma JSON"]
-    C -->|requête JSON| D["④ IA — Gemini API<br/>classification du module<br/>+ extraction des échéances"]
-    D -->|"JSON : module, résumé, actions[]"| E["⑤ Validation déterministe<br/>citation présente dans le texte ?<br/>dates, priorité, doublons, flags"]
-    E -->|toutes les actions| F["⑥ Google Sheets<br/>journal traçable"]
-    E -->|actions planifiables| G{"Planifiable ?"}
-    G -->|oui| H["⑥ Google Calendar<br/>événement + citation + source"]
-    F --> R["⑦ Résultat<br/>calendrier à jour + rappels du téléphone<br/>+ historique consultable"]
-    H --> R
+    U["Professeur"] -->|"dépôt + « Analyser »"| S["SAHub (FastAPI)<br/>extraction du texte<br/>+ classification du module (Gemini)"]
+    S -->|"POST /webhook/doc2action<br/>X-Doc2action-Token<br/>{resource_id, titre, module, texte, url}"| W["① Webhook SAHub<br/>(jeton vérifié par n8n)"]
+    FO["① Formulaire n8n<br/>(PDF, sans SAHub)"] --> X["② Extraction du texte PDF"]
+    W --> P["② Préparer le texte<br/>(texte déjà extrait)"]
+    X --> C
+    P --> C["③ Construction du prompt<br/>date du jour, fuseau, modules<br/>+ module déjà classé par SAHub"]
+    C --> D["④ IA — Gemini API<br/>extraction des échéances<br/>(JSON structuré + citation)"]
+    D --> E["⑤ Validation déterministe (LifeOS)<br/>citation, confiance ≥ 0,6,<br/>dates, priorité, doublons"]
+    E -->|toutes les actions| F["⑥ Google Sheets<br/>journal (+ resource_id, lien_sahub)"]
+    E -->|actions sûres et datées| H["⑥ Google Calendar<br/>événement + citation + lien SAHub"]
+    E -->|"si venu de SAHub"| B["⑥ Retour à SAHub<br/>POST /api/v1/integrations/n8n/actions<br/>X-Doc2action-Token"]
+    B --> V["⑦ SAHub : /echeances,<br/>page du document, tableau de bord"]
 ```
 
 | Étape | Nœud n8n | Données entrantes → sortantes |
 |---|---|---|
-| ① Déclencheur | `Formulaire de dépôt` (Form Trigger) | l'utilisateur dépose un PDF → binaire `Document` |
-| ② Traitement | `Extraire le texte du PDF`, `Préparer le texte` | binaire → `{text, source, nb_caracteres}` |
-| ③ Préparation IA | `Construire la requête Gemini` | texte → prompt + schéma JSON (`responseSchema`) |
+| ① Déclencheurs | `Webhook SAHub` (Webhook, Header Auth) **ou** `Formulaire de dépôt` (Form Trigger) | JSON `{resource_id, titre, module, texte, url, callback_url}` **ou** binaire `Document` |
+| ② Traitement | `Préparer le texte (SAHub)` **ou** `Extraire le texte du PDF` + `Préparer le texte` | → `{text, source, origine, resource_id, lien_sahub, module_sahub, callback_url}` |
+| ③ Préparation IA | `Construire la requête Gemini` | texte (+ module SAHub comme contexte) → prompt + schéma JSON (`responseSchema`) |
 | ④ IA | `Gemini – classer et extraire` (HTTP Request) | prompt → `{module, resume, actions[{type, titre, date, heure, citation, confiance}]}` |
-| ⑤ Validation | `Valider les actions (logique LifeOS)` | JSON IA → une ligne par action avec `priorite`, `flags`, `statut`, `planifiable`, `debut`, `fin` |
-| ⑥ Intégrations | `Journal Google Sheets`, `Planifiable ?`, `Créer l'événement Google Calendar` | actions → lignes du Sheet + événements du calendrier |
-| ⑦ Résultat | — | échéances visibles dans le calendrier (rappels natifs) et historique traçable dans le Sheet |
+| ⑤ Validation | `Valider les actions (logique LifeOS)` | JSON IA → une ligne par action : `priorite`, `flags`, `statut`, `planifiable`, `debut`, `fin`, `resource_id`, `lien_sahub` |
+| ⑥ Intégrations | `Journal Google Sheets`, `Planifiable ?`, `Créer l'événement Google Calendar`, `Regrouper pour SAHub`, `Renvoyer les actions à SAHub` | lignes du Sheet, événements du calendrier, et (chemin SAHub seulement) un seul `POST {resource_id, actions[]}` vers SAHub |
+| ⑦ Résultat | — | échéances dans SAHub, dans l'agenda (rappels natifs) et dans le journal |
+
+**Sécurité** : le même secret `X-Doc2action-Token` protège les deux sens. n8n le vérifie sur le webhook (credential Header Auth « doc2action token »), SAHub le vérifie sur la route de retour (`N8N_WEBHOOK_TOKEN`). Un appel sans le bon jeton reçoit 403 (n8n) ou 401 (SAHub).
+
+**Non bloquant** : si n8n est arrêté ou si `N8N_WEBHOOK_URL` est vide, SAHub logge un avertissement et le document reste classé normalement.
+
+**Idempotent** : si n8n renvoie deux fois les actions d'un document, SAHub ne crée pas de doublon (clé LifeOS : titre normalisé + jour) et garde l'état « fait ».
 
 ### Pourquoi c'est « traçable » et « fiable »
 - Chaque action contient une **citation exacte** du document source. Le workflow vérifie qu'elle existe vraiment dans le texte (comparaison insensible à la casse, aux accents, aux espaces et aux apostrophes ou guillemets typographiques) : si l'IA l'a inventée, l'action est marquée `citation_absente_du_texte`, son statut passe à `a_verifier`, et elle **n'est pas ajoutée au calendrier**.
@@ -83,14 +96,16 @@ Ouvrez ensuite http://localhost:5678 et créez le compte propriétaire local.
 ### 4.2 Importer le workflow
 1. Dans n8n, ouvrez **Workflows**, cliquez sur **⋯**, puis **Import from File** et choisissez `doc2action_workflow.json`.
    En ligne de commande (depuis la racine du dépôt) : `npx n8n import:workflow --input=n8n\doc2action_workflow.json`. Le workflow a l'id fixe `doc2action0001` : réimporter le fichier met à jour le même workflow au lieu d'en créer un doublon.
-2. Créez les 3 credentials décrits dans [CREDENTIALS.md](CREDENTIALS.md), puis sélectionnez-les dans les nœuds correspondants.
+2. Créez les 4 credentials décrits dans [CREDENTIALS.md](CREDENTIALS.md) (Gemini, doc2action token, Sheets, Calendar), puis sélectionnez-les dans les nœuds correspondants. Le credential « doc2action token » sert à deux nœuds : `Webhook SAHub` et `Renvoyer les actions à SAHub`.
+3. **Publiez** le workflow (bouton *Publish* / *Active* en haut à droite) : le webhook de production `http://localhost:5678/webhook/doc2action` n'existe que lorsque le workflow est publié. En ligne de commande : `npx n8n publish:workflow --id=doc2action0001`, puis redémarrez n8n.
 
 ### 4.3 Préparer le Google Sheet
 1. Créez un Google Sheet avec un onglet nommé **`Journal`**.
 2. Dans la ligne 1, collez exactement ces en-têtes (une colonne chacun), ou importez `journal_entetes.csv` :
 ```
-date_traitement,source,module,resume,type,titre,echeance,priorite,citation,citation_verifiee,confiance,flags,statut,planifiable,journee_entiere,debut,fin
+date_traitement,source,module,resume,type,titre,echeance,priorite,citation,citation_verifiee,confiance,flags,statut,planifiable,journee_entiere,debut,fin,resource_id,lien_sahub
 ```
+   Si une colonne manque (par exemple `resource_id` et `lien_sahub` sur un ancien Sheet), le nœud l'ajoute automatiquement à la fin.
 3. Copiez l'URL du Sheet et collez-la dans le champ **Document** du nœud `Journal Google Sheets`.
 
 ### 4.4 (Optionnel) Adapter les paramètres
@@ -101,7 +116,14 @@ Dans le nœud `Construire la requête Gemini`, en haut du code :
 ---
 
 ## 5. Utilisation
-1. Activez le workflow avec l'interrupteur **Active**. Pour un test, vous pouvez aussi cliquer sur **Test workflow**.
+
+### 5.1 Depuis SAHub (chemin principal)
+Le pas-à-pas complet (backend, frontend, n8n, variables `.env`) est dans [LANCEMENT.md](../LANCEMENT.md).
+1. Dans SAHub, déposez `annonce_test.pdf` (compte professeur), puis cliquez sur **Analyser**.
+2. Environ 20 secondes plus tard, les échéances apparaissent dans SAHub (page **Échéances**, page du document, tableau de bord), dans l'agenda et dans le Sheet (avec `resource_id` et `lien_sahub`).
+
+### 5.2 Depuis le formulaire n8n (sans SAHub)
+1. Publiez le workflow. Pour un test, vous pouvez aussi cliquer sur **Execute workflow**.
 2. Ouvrez l'URL du formulaire, visible dans le nœud `Formulaire de dépôt` (*Production URL* ou *Test URL*).
 3. Déposez un PDF. Un exemple est fourni : `annonce_test.pdf`.
 4. Résultat attendu avec `annonce_test.pdf` :
@@ -119,6 +141,9 @@ Dans le nœud `Construire la requête Gemini`, en haut du code :
 | Erreur 429 / 503 Gemini | Quota ou surcharge : le nœud réessaie déjà 4 fois. Sinon, attendez ou changez de modèle. |
 | Rien dans le calendrier | Vérifiez la colonne `planifiable` du journal : `non` si la date est absente ou passée, si la citation n'a pas été vérifiée, si la confiance est inférieure à 0,6, ou si c'est une simple `info`. |
 | Erreur OAuth Google `redirect_uri_mismatch` | L'URI de redirection doit être exactement celle affichée par n8n. Voir CREDENTIALS.md. |
+| `The requested webhook "POST doc2action" is not registered` (404) | Le workflow n'est pas publié, ou n8n vient de démarrer : attendez la ligne `Activated workflow` dans le terminal n8n. |
+| `Authorization data is wrong!` (403) | Le jeton envoyé par SAHub (`N8N_WEBHOOK_TOKEN`) diffère de la valeur du credential « doc2action token ». |
+| `Renvoyer les actions à SAHub` : *The service refused the connection* | Le backend SAHub est arrêté, ou l'URL de retour utilise `localhost` : gardez `SAHUB_API_URL=http://127.0.0.1:8000`. |
 
 ## 7. Fichiers
 

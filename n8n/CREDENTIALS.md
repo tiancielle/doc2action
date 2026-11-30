@@ -7,6 +7,7 @@
 | # | Service | Utilisé par le nœud | Type d'identifiant n8n | Droits requis | Gratuit ? |
 |---|---|---|---|---|---|
 | 1 | Google Gemini API | `Gemini – classer et extraire` | **Header Auth** | appel de `generateContent` (clé API AI Studio) | Oui (quota gratuit) |
+| 4 | Jeton SAHub ↔ n8n | `Webhook SAHub` (vérification) et `Renvoyer les actions à SAHub` (envoi) | **Header Auth** « doc2action token » : Name `X-Doc2action-Token`, Value = la même valeur que `N8N_WEBHOOK_TOKEN` dans `backend\.env` | secret partagé, choisi par vous | — |
 | 2 | Google Sheets | `Journal Google Sheets` | **Google Sheets OAuth2 API** | lecture et écriture des feuilles (`spreadsheets`) | Oui |
 | 3 | Google Calendar | `Créer l'événement Google Calendar` | **Google Calendar OAuth2 API** | création d'événements (`calendar.events`) | Oui |
 | — | Formulaire n8n | `Formulaire de dépôt` | aucun | — | — |
@@ -24,6 +25,9 @@
 | Nom de l'onglet | nœud `Journal Google Sheets` → Sheet | `Journal` | Onglet cible |
 | Calendrier | nœud `Créer l'événement…` → Calendar | `primary` | Calendrier principal du compte |
 | `GENERIC_TIMEZONE` | variable d'environnement Docker (optionnelle) | `Africa/Casablanca` | Fuseau par défaut de n8n |
+| `N8N_WEBHOOK_URL` | `backend\.env` (SAHub) | `http://localhost:5678/webhook/doc2action` | Où SAHub envoie les documents classés (vide = intégration désactivée) |
+| `N8N_WEBHOOK_TOKEN` | `backend\.env` (SAHub) | *à choisir* | Secret `X-Doc2action-Token`, identique au credential « doc2action token » |
+| `SAHUB_API_URL` | `backend\.env` (SAHub) | `http://127.0.0.1:8000` | Adresse de retour des actions (envoyée à n8n dans `callback_url`) |
 
 ## 3. Créer les connexions sur une nouvelle machine
 
@@ -60,6 +64,18 @@
 
 ### 3.4 Google Calendar OAuth2 API
 Même procédure que pour Sheets, avec le type **Google Calendar OAuth2 API**, puis sélectionnez-le dans le nœud `Créer l'événement Google Calendar`.
+
+### 3.5 Jeton SAHub ↔ n8n (Header Auth « doc2action token »)
+1. Choisissez un secret long, par exemple en PowerShell :
+   ```powershell
+   [Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }))
+   ```
+2. Dans `backend\.env` (SAHub), ajoutez `N8N_WEBHOOK_TOKEN=<ce secret>`.
+3. Dans n8n : **Credentials → Add credential → Header Auth**.
+   - **Name** : `X-Doc2action-Token`
+   - **Value** : le même secret
+   - Nom du credential : `doc2action token (X-Doc2action-Token)`
+4. Sélectionnez ce credential dans **deux** nœuds : `Webhook SAHub` (*Authentication : Header Auth*) et `Renvoyer les actions à SAHub`.
 
 ## 4. Points de vigilance
 - Le mode « Testing » de l'écran de consentement Google expire les jetons au bout de 7 jours : il suffit alors de cliquer à nouveau sur *Sign in with Google*.

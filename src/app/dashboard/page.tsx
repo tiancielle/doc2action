@@ -8,9 +8,11 @@ import { Button } from "@/components/ui/button";
 import { getResources, getRecentResources } from "@/services/resource-service";
 import { getAllModules } from "@/services/module-service";
 import { getProcessingJobs } from "@/services/processing-service";
+import { getActions } from "@/services/action-service";
+import { ActionItem } from "@/components/actions/action-item";
 import { MOCK_ACTIVITY_EVENTS } from "@/lib/mock-data";
-import { Resource, ProcessingJob, ActivityEvent, UserRole, AcademicModule } from "@/lib/types";
-import { FileText, BookOpen, Clock, AlertTriangle, TrendingUp, CheckCircle } from "lucide-react";
+import { Resource, ProcessingJob, ActivityEvent, UserRole, AcademicModule, DeadlineAction } from "@/lib/types";
+import { FileText, BookOpen, Clock, AlertTriangle, TrendingUp, CheckCircle, CalendarClock } from "lucide-react";
 import { formatResourceType, formatDate } from "@/lib/utils";
 import Link from "next/link";
 import { useAuth } from "@/contexts/auth-context";
@@ -23,6 +25,7 @@ export default function DashboardPage() {
   const [processingJobs, setProcessingJobs] = useState<ProcessingJob[]>([]);
   const [activities, setActivities] = useState<ActivityEvent[]>(MOCK_ACTIVITY_EVENTS);
   const [modules, setModules] = useState<AcademicModule[]>([]);
+  const [upcoming, setUpcoming] = useState<DeadlineAction[]>([]);
 
   useEffect(() => {
     loadData();
@@ -40,6 +43,8 @@ export default function DashboardPage() {
 
     const allModules = await getAllModules();
     setModules(allModules);
+
+    getActions("a_venir", 3).then(setUpcoming).catch(() => setUpcoming([]));
   };
 
   const stats = {
@@ -134,6 +139,31 @@ export default function DashboardPage() {
           </>
         )}
       </div>
+
+      <Card className="mb-6">
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
+          <CardTitle className="flex items-center gap-2">
+            <CalendarClock className="h-5 w-5 text-primary" />
+            Prochaines échéances
+          </CardTitle>
+          <Link href="/echeances" className="text-sm text-primary hover:underline">
+            Tout voir
+          </Link>
+        </CardHeader>
+        <CardContent>
+          {upcoming.length === 0 ? (
+            <p className="text-sm text-text-secondary">
+              Aucune échéance à venir. Elles sont détectées automatiquement lors de l'analyse des documents.
+            </p>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-3">
+              {upcoming.map((action) => (
+                <ActionItem key={action.id} action={action} showSource compact />
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid gap-6 lg:grid-cols-2 mb-6">
         <Card>

@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     ai_confidence_threshold: float = 0.85
     ai_max_document_chars: int = 30000
 
+    # n8n integration (workflow doc2action). Empty URL = integration disabled (warning in the logs).
+    n8n_webhook_url: str = ""  # e.g. http://localhost:5678/webhook/doc2action
+    n8n_webhook_token: str = ""  # shared secret, header X-Doc2action-Token (both directions)
+    n8n_timeout_seconds: float = 10.0
+    sahub_public_url: str = "http://localhost:3000"  # frontend, for the links sent to n8n
+    # backend, where n8n sends the actions back. 127.0.0.1 rather than localhost: Node (n8n) resolves
+    # localhost to ::1 (IPv6) while uvicorn listens on 127.0.0.1 by default -> "connection refused".
+    sahub_api_url: str = "http://127.0.0.1:8000"
+
     @property
     def allowed_origins_list(self) -> List[str]:
         return [origin.strip() for origin in self.allowed_origins.split(",")]

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Enum as SQLEnum, Float, LargeBinary
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Enum as SQLEnum, Float, LargeBinary, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database import Base
@@ -101,3 +101,32 @@ class ProcessingJob(Base):
 
     # Relationships
     resource = relationship("Resource")
+
+
+class Action(Base):
+    """Échéance / action extraite d'un document par le workflow n8n doc2action (logique LifeOS).
+
+    Les dates sont naïves, en heure locale (Africa/Casablanca), comme dans LifeOS.
+    """
+    __tablename__ = "actions"
+    __table_args__ = (UniqueConstraint("resource_id", "cle", name="uq_actions_resource_cle"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    resource_id = Column(Integer, ForeignKey("resources.id", ondelete="CASCADE"), nullable=False, index=True)
+    module_id = Column(Integer, ForeignKey("modules.id"), nullable=True)
+    cle = Column(String(32), nullable=False)  # clé de dédoublonnage LifeOS (titre normalisé + jour)
+    type = Column(String(20), nullable=False)  # deadline | examen | reunion | tache | info
+    titre = Column(String(255), nullable=False)
+    echeance = Column(DateTime, nullable=True)
+    heure_connue = Column(Boolean, nullable=False, default=False)
+    priorite = Column(String(20), nullable=False, default="sans_date")
+    citation = Column(Text, nullable=True)
+    citation_verifiee = Column(Boolean, nullable=False, default=False)
+    confiance = Column(Float, nullable=True)
+    flags = Column(String(255), nullable=True)
+    statut = Column(String(20), nullable=False, default="a_verifier")  # a_verifier | valide
+    fait = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    resource = relationship("Resource")
+    module = relationship("Module")

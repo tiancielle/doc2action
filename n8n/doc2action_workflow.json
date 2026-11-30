@@ -53,7 +53,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Récupère le texte extrait du PDF et le nom du fichier source\nconst form = $('Formulaire de dépôt').first();\nconst extracted = ($input.first().json.text || '').toString();\nconst text = extracted.replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 30000);\nif (text.length < 20) {\n  throw new Error(\"Texte vide ou trop court : le PDF est peut-être scanné (image). Utilisez un PDF contenant du texte.\");\n}\nconst bin = form.binary ? Object.values(form.binary)[0] : null;\nreturn [{ json: { text, source: (bin && bin.fileName) || 'document.pdf', nb_caracteres: text.length } }];\n"
+        "jsCode": "// Récupère le texte extrait du PDF et le nom du fichier source\nconst form = $('Formulaire de dépôt').first();\nconst extracted = ($input.first().json.text || '').toString();\nconst text = extracted.replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 30000);\nif (text.length < 20) {\n  throw new Error(\"Texte vide ou trop court : le PDF est peut-être scanné (image). Utilisez un PDF contenant du texte.\");\n}\nconst bin = form.binary ? Object.values(form.binary)[0] : null;\nreturn [{ json: { text, source: (bin && bin.fileName) || 'document.pdf', nb_caracteres: text.length,\n  origine: 'formulaire', resource_id: '', lien_sahub: '', module_sahub: '', callback_url: '' } }];\n"
       },
       "id": "c96b79bf-908e-407f-80a7-e14bec847537",
       "name": "Préparer le texte",
@@ -66,7 +66,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// ===== Paramètres modifiables =====\nconst MODEL = 'gemini-2.5-flash';           // modèle Gemini (ex : gemini-3.7-flash, gemini-3.6-flash)\nconst MODULES = ['Gestion de projets', 'Data Mining', 'GenAI Textuelle', 'Computer Vision', 'IoT', 'Architecture des données', 'Autre'];\nconst TZ = 'Africa/Casablanca';\n// ==================================\nconst today = $now.setZone(TZ);\nconst { text, source } = $input.first().json;\n\nconst prompt = `Tu es un assistant d'organisation pour étudiants.\nDate du jour : ${today.setLocale('fr').toFormat('cccc dd LLLL yyyy')} (${today.toFormat('yyyy-MM-dd')}), fuseau ${TZ}.\n\nTâches :\n1. Classe le document dans UN module parmi : ${MODULES.join(', ')}.\n2. Résume le document en une phrase.\n3. Extrais toutes les échéances et actions à faire : rendu (deadline), examen, réunion, tâche, information importante (info).\n\nRègles :\n- Titres en français, courts et actionnables (ex : \"Rendre le TD2\", \"Examen de GenAI\").\n- Résous les dates relatives (\"demain\", \"vendredi prochain\") à partir de la date du jour.\n- date au format AAAA-MM-JJ, ou \"\" si aucune date. heure au format HH:MM, ou \"\" si non précisée.\n- citation : extrait EXACT du document, copié mot pour mot, qui justifie l'action.\n- N'invente rien. Si le document ne contient aucune action, renvoie une liste vide.\n- confiance : nombre entre 0 et 1.\n\nDocument (${source}) :\n\"\"\"\n${text}\n\"\"\"`;\n\nconst body = {\n  contents: [{ role: 'user', parts: [{ text: prompt }] }],\n  generationConfig: {\n    temperature: 0,\n    responseMimeType: 'application/json',\n    responseSchema: {\n      type: 'OBJECT',\n      properties: {\n        module: { type: 'STRING', enum: MODULES },\n        resume: { type: 'STRING' },\n        actions: {\n          type: 'ARRAY',\n          items: {\n            type: 'OBJECT',\n            properties: {\n              type: { type: 'STRING', enum: ['deadline', 'examen', 'reunion', 'tache', 'info'] },\n              titre: { type: 'STRING' },\n              date: { type: 'STRING' },\n              heure: { type: 'STRING' },\n              citation: { type: 'STRING' },\n              confiance: { type: 'NUMBER' }\n            },\n            required: ['type', 'titre', 'date', 'heure', 'citation', 'confiance']\n          }\n        }\n      },\n      required: ['module', 'resume', 'actions']\n    }\n  }\n};\nreturn [{ json: { model: MODEL, body, source, text } }];\n"
+        "jsCode": "// ===== Paramètres modifiables =====\nconst MODEL = 'gemini-2.5-flash';           // modèle Gemini (ex : gemini-3.7-flash, gemini-3.6-flash)\nconst MODULES = ['Gestion de projets', 'Data Mining', 'GenAI Textuelle', 'Computer Vision', 'IoT', 'Architecture des données', 'Autre'];\nconst TZ = 'Africa/Casablanca';\n// ==================================\nconst today = $now.setZone(TZ);\nconst { text, source, origine, resource_id, lien_sahub, module_sahub, callback_url } = $input.first().json;\n\n// Document venu de SAHub : son module est déjà classé, on le donne à Gemini comme contexte\nconst modules = module_sahub && !MODULES.includes(module_sahub) ? [module_sahub, ...MODULES] : MODULES;\nconst contexte = module_sahub\n  ? `\\nContexte : SAHub a déjà classé ce document dans le module « ${module_sahub} ». Garde ce module sauf contradiction évidente avec le contenu.\\n`\n  : '';\n\nconst prompt = `Tu es un assistant d'organisation pour étudiants.\nDate du jour : ${today.setLocale('fr').toFormat('cccc dd LLLL yyyy')} (${today.toFormat('yyyy-MM-dd')}), fuseau ${TZ}.\n${contexte}\nTâches :\n1. Classe le document dans UN module parmi : ${modules.join(', ')}.\n2. Résume le document en une phrase.\n3. Extrais toutes les échéances et actions à faire : rendu (deadline), examen, réunion, tâche, information importante (info).\n\nRègles :\n- Titres en français, courts et actionnables (ex : \"Rendre le TD2\", \"Examen de GenAI\").\n- Résous les dates relatives (\"demain\", \"vendredi prochain\") à partir de la date du jour.\n- date au format AAAA-MM-JJ, ou \"\" si aucune date. heure au format HH:MM, ou \"\" si non précisée.\n- citation : extrait EXACT du document, copié mot pour mot, qui justifie l'action.\n- N'invente rien. Si le document ne contient aucune action, renvoie une liste vide.\n- confiance : nombre entre 0 et 1.\n\nDocument (${source}) :\n\"\"\"\n${text}\n\"\"\"`;\n\nconst body = {\n  contents: [{ role: 'user', parts: [{ text: prompt }] }],\n  generationConfig: {\n    temperature: 0,\n    responseMimeType: 'application/json',\n    responseSchema: {\n      type: 'OBJECT',\n      properties: {\n        module: { type: 'STRING', enum: modules },\n        resume: { type: 'STRING' },\n        actions: {\n          type: 'ARRAY',\n          items: {\n            type: 'OBJECT',\n            properties: {\n              type: { type: 'STRING', enum: ['deadline', 'examen', 'reunion', 'tache', 'info'] },\n              titre: { type: 'STRING' },\n              date: { type: 'STRING' },\n              heure: { type: 'STRING' },\n              citation: { type: 'STRING' },\n              confiance: { type: 'NUMBER' }\n            },\n            required: ['type', 'titre', 'date', 'heure', 'citation', 'confiance']\n          }\n        }\n      },\n      required: ['module', 'resume', 'actions']\n    }\n  }\n};\nreturn [{ json: {\n  model: MODEL, body, source, text,\n  origine: origine || 'formulaire', resource_id: resource_id || '', lien_sahub: lien_sahub || '',\n  callback_url: callback_url || ''\n} }];\n"
       },
       "id": "1d8c7c58-2a73-44a4-9486-7c6efa59233a",
       "name": "Construire la requête Gemini",
@@ -104,7 +104,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Validation déterministe (logique reprise de LifeOS) : aucune décision laissée au LLM seul\nconst TZ = 'Africa/Casablanca';\nconst CONFIANCE_MIN = 0.6;   // en dessous : action à vérifier, jamais ajoutée au calendrier\nconst resp = $input.first().json;\nconst ctx = $('Construire la requête Gemini').first().json;\n\n// Concatène toutes les parts textuelles (hors \"pensées\") avant le JSON.parse\nconst parts = resp?.candidates?.[0]?.content?.parts || [];\nlet raw = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();\nraw = raw.replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/, '');\nif (!raw) throw new Error('Réponse Gemini vide ou bloquée : ' + JSON.stringify(resp).slice(0, 400));\nlet data;\ntry { data = JSON.parse(raw); } catch (e) { throw new Error('JSON Gemini invalide : ' + raw.slice(0, 300)); }\n\n// Normalisation pour comparer citation et texte : casse, accents, espaces, apostrophes et guillemets typographiques\nconst norm = s => (s || '').toString().toLowerCase()\n  .replace(/[‘’‚‛′´`]/g, \"'\")\n  .replace(/[“”„‟«»″]/g, '\"')\n  .normalize('NFD').replace(/[̀-ͯ]/g, '')\n  .replace(/[\\s  ]+/g, ' ')\n  .replace(/\" /g, '\"').replace(/ \"/g, '\"')\n  .trim();\nconst sourceText = norm(ctx.text);\nconst now = $now.setZone(TZ);\nconst aujourdhui = now.startOf('day');\nconst traitement = now.toFormat('yyyy-MM-dd HH:mm');\nconst DUREE = { examen: 120, reunion: 60, deadline: 30, tache: 60, info: 30 };   // minutes, si l'heure est connue\n\nconst seen = new Set();\nconst out = [];\n\nfor (const a of (data.actions || [])) {\n  const flags = [];\n  const citationOk = !!norm(a.citation) && sourceText.includes(norm(a.citation));\n  if (!citationOk) flags.push('citation_absente_du_texte');\n  const conf = typeof a.confiance === 'number' ? a.confiance : 0;\n  if (conf < CONFIANCE_MIN) flags.push('confiance_faible');\n\n  let echeance = '', debut = '', fin = '', journee = 'non', priorite = 'sans_date';\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(a.date || '')) {\n    const hasTime = /^\\d{2}:\\d{2}$/.test(a.heure || '');\n    if (!hasTime) flags.push('heure_non_precisee');\n    const jour = DateTime.fromISO(a.date, { zone: TZ });\n    const dt = hasTime ? DateTime.fromISO(`${a.date}T${a.heure}`, { zone: TZ }) : jour;\n    if (jour.isValid && dt.isValid) {\n      if (hasTime) {\n        echeance = dt.toFormat('yyyy-MM-dd HH:mm');\n        debut = dt.toISO({ suppressMilliseconds: true });\n        fin = dt.plus({ minutes: DUREE[a.type] || 60 }).toISO({ suppressMilliseconds: true });\n      } else {\n        // Événement \"journée entière\" : début = le jour, fin = le lendemain (exclusive)\n        journee = 'oui';\n        echeance = jour.toFormat('yyyy-MM-dd');\n        debut = jour.toISO({ suppressMilliseconds: true });\n        fin = jour.plus({ days: 1 }).toISO({ suppressMilliseconds: true });\n      }\n      // En retard seulement si le jour est passé, ou si l'heure explicite est passée\n      const jours = Math.round(jour.diff(aujourdhui, 'days').days);\n      const passe = hasTime ? dt < now : jours < 0;\n      if (passe) { priorite = 'en_retard'; flags.push('date_passee'); }\n      else if (jours <= 2) priorite = 'urgent';\n      else if (jours <= 7) priorite = 'bientot';\n      else priorite = 'plus_tard';\n    } else flags.push('date_invalide');\n  } else flags.push('pas_de_date');\n\n  // Dédoublonnage : même titre normalisé + même jour + même module\n  const key = [norm(a.titre), (a.date || ''), norm(data.module)].join('|');\n  if (seen.has(key)) continue;\n  seen.add(key);\n\n  const statut = flags.some(f => ['citation_absente_du_texte', 'confiance_faible', 'date_invalide'].includes(f)) ? 'a_verifier' : 'valide';\n  // Calendrier : uniquement les actions sûres (citation vérifiée ET confiance suffisante), datées, à venir, hors \"info\"\n  const planifiable = !!debut && a.type !== 'info' && citationOk && conf >= CONFIANCE_MIN && priorite !== 'en_retard';\n  out.push({ json: {\n    date_traitement: traitement,\n    source: ctx.source,\n    module: data.module,\n    resume: data.resume,\n    type: a.type,\n    titre: a.titre,\n    echeance,\n    priorite,\n    citation: a.citation || '',\n    citation_verifiee: citationOk ? 'oui' : 'non',\n    confiance: conf,\n    flags: flags.join(', '),\n    statut,\n    planifiable: planifiable ? 'oui' : 'non',\n    journee_entiere: journee,\n    debut,\n    fin\n  }});\n}\n\nif (out.length === 0) {\n  out.push({ json: {\n    date_traitement: traitement, source: ctx.source, module: data.module, resume: data.resume,\n    type: 'aucune', titre: 'Aucune action détectée', echeance: '', priorite: '', citation: '',\n    citation_verifiee: '', confiance: '', flags: '', statut: 'valide', planifiable: 'non',\n    journee_entiere: '', debut: '', fin: ''\n  }});\n}\nreturn out;\n"
+        "jsCode": "// Validation déterministe (logique reprise de LifeOS) : aucune décision laissée au LLM seul\nconst TZ = 'Africa/Casablanca';\nconst CONFIANCE_MIN = 0.6;   // en dessous : action à vérifier, jamais ajoutée au calendrier\nconst resp = $input.first().json;\nconst ctx = $('Construire la requête Gemini').first().json;\n\n// Concatène toutes les parts textuelles (hors \"pensées\") avant le JSON.parse\nconst parts = resp?.candidates?.[0]?.content?.parts || [];\nlet raw = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();\nraw = raw.replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/, '');\nif (!raw) throw new Error('Réponse Gemini vide ou bloquée : ' + JSON.stringify(resp).slice(0, 400));\nlet data;\ntry { data = JSON.parse(raw); } catch (e) { throw new Error('JSON Gemini invalide : ' + raw.slice(0, 300)); }\n\n// Normalisation pour comparer citation et texte : casse, accents, espaces, apostrophes et guillemets typographiques\nconst norm = s => (s || '').toString().toLowerCase()\n  .replace(/[‘’‚‛′´`]/g, \"'\")\n  .replace(/[“”„‟«»″]/g, '\"')\n  .normalize('NFD').replace(/[̀-ͯ]/g, '')\n  .replace(/[\\s  ]+/g, ' ')\n  .replace(/\" /g, '\"').replace(/ \"/g, '\"')\n  .trim();\nconst sourceText = norm(ctx.text);\nconst now = $now.setZone(TZ);\nconst aujourdhui = now.startOf('day');\nconst traitement = now.toFormat('yyyy-MM-dd HH:mm');\nconst DUREE = { examen: 120, reunion: 60, deadline: 30, tache: 60, info: 30 };   // minutes, si l'heure est connue\n\nconst seen = new Set();\nconst out = [];\n\nfor (const a of (data.actions || [])) {\n  const flags = [];\n  const citationOk = !!norm(a.citation) && sourceText.includes(norm(a.citation));\n  if (!citationOk) flags.push('citation_absente_du_texte');\n  const conf = typeof a.confiance === 'number' ? a.confiance : 0;\n  if (conf < CONFIANCE_MIN) flags.push('confiance_faible');\n\n  let echeance = '', debut = '', fin = '', journee = 'non', priorite = 'sans_date';\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(a.date || '')) {\n    const hasTime = /^\\d{2}:\\d{2}$/.test(a.heure || '');\n    if (!hasTime) flags.push('heure_non_precisee');\n    const jour = DateTime.fromISO(a.date, { zone: TZ });\n    const dt = hasTime ? DateTime.fromISO(`${a.date}T${a.heure}`, { zone: TZ }) : jour;\n    if (jour.isValid && dt.isValid) {\n      if (hasTime) {\n        echeance = dt.toFormat('yyyy-MM-dd HH:mm');\n        debut = dt.toISO({ suppressMilliseconds: true });\n        fin = dt.plus({ minutes: DUREE[a.type] || 60 }).toISO({ suppressMilliseconds: true });\n      } else {\n        // Événement \"journée entière\" : début = le jour, fin = le lendemain (exclusive)\n        journee = 'oui';\n        echeance = jour.toFormat('yyyy-MM-dd');\n        debut = jour.toISO({ suppressMilliseconds: true });\n        fin = jour.plus({ days: 1 }).toISO({ suppressMilliseconds: true });\n      }\n      // En retard seulement si le jour est passé, ou si l'heure explicite est passée\n      const jours = Math.round(jour.diff(aujourdhui, 'days').days);\n      const passe = hasTime ? dt < now : jours < 0;\n      if (passe) { priorite = 'en_retard'; flags.push('date_passee'); }\n      else if (jours <= 2) priorite = 'urgent';\n      else if (jours <= 7) priorite = 'bientot';\n      else priorite = 'plus_tard';\n    } else flags.push('date_invalide');\n  } else flags.push('pas_de_date');\n\n  // Dédoublonnage : même titre normalisé + même jour + même module\n  const key = [norm(a.titre), (a.date || ''), norm(data.module)].join('|');\n  if (seen.has(key)) continue;\n  seen.add(key);\n\n  const statut = flags.some(f => ['citation_absente_du_texte', 'confiance_faible', 'date_invalide'].includes(f)) ? 'a_verifier' : 'valide';\n  // Calendrier : uniquement les actions sûres (citation vérifiée ET confiance suffisante), datées, à venir, hors \"info\"\n  const planifiable = !!debut && a.type !== 'info' && citationOk && conf >= CONFIANCE_MIN && priorite !== 'en_retard';\n  out.push({ json: {\n    date_traitement: traitement,\n    source: ctx.source,\n    module: data.module,\n    resume: data.resume,\n    type: a.type,\n    titre: a.titre,\n    echeance,\n    priorite,\n    citation: a.citation || '',\n    citation_verifiee: citationOk ? 'oui' : 'non',\n    confiance: conf,\n    flags: flags.join(', '),\n    statut,\n    planifiable: planifiable ? 'oui' : 'non',\n    journee_entiere: journee,\n    debut,\n    fin,\n    resource_id: ctx.resource_id || '',\n    lien_sahub: ctx.lien_sahub || ''\n  }});\n}\n\nif (out.length === 0) {\n  out.push({ json: {\n    date_traitement: traitement, source: ctx.source, module: data.module, resume: data.resume,\n    type: 'aucune', titre: 'Aucune action détectée', echeance: '', priorite: '', citation: '',\n    citation_verifiee: '', confiance: '', flags: '', statut: 'valide', planifiable: 'non',\n    journee_entiere: '', debut: '', fin: '',\n    resource_id: ctx.resource_id || '', lien_sahub: ctx.lien_sahub || ''\n  }});\n}\nreturn out;\n"
       },
       "id": "c9e5f2c5-b16b-4327-b920-be7e8e70c5f3",
       "name": "Valider les actions (logique LifeOS)",
@@ -179,17 +179,20 @@
     },
     {
       "parameters": {
+        "resource": "event",
+        "operation": "create",
         "calendar": {
           "__rl": true,
           "value": "primary",
-          "mode": "id"
+          "mode": "list",
+          "cachedResultName": "Calendrier principal"
         },
         "start": "={{ $json.debut }}",
         "end": "={{ $json.fin }}",
         "additionalFields": {
           "allday": "={{ $json.journee_entiere === 'oui' ? 'yes' : 'no' }}",
           "summary": "=[{{ $json.module }}] {{ $json.titre }}",
-          "description": "=Créé automatiquement par doc2action\nType : {{ $json.type }} | Priorité : {{ $json.priorite }}\nSource : {{ $json.source }}\nCitation : « {{ $json.citation }} »\nFlags : {{ $json.flags || 'aucun' }}"
+          "description": "=Créé automatiquement par doc2action\nType : {{ $json.type }} | Priorité : {{ $json.priorite }}\nSource : {{ $json.source }}\nCitation : « {{ $json.citation }} »\nFlags : {{ $json.flags || 'aucun' }}{{ $json.lien_sahub ? '\\nDocument SAHub : ' + $json.lien_sahub : '' }}"
         }
       },
       "id": "8eab7579-3a78-419a-bec5-289563c24deb",
@@ -203,9 +206,9 @@
     },
     {
       "parameters": {
-        "content": "## doc2action\n**Déclencheur** : formulaire (PDF) → **Traitement** : extraction du texte → **IA** : Gemini classe le document et extrait les échéances (JSON structuré + citation) → **Validation** : vérification de la citation, seuil de confiance, résolution des dates, priorité, dédoublonnage → **Intégrations** : Google Sheets (journal traçable) + Google Calendar (événements).\n\nAvant d'exécuter : sélectionner les 3 credentials et coller l'URL du Google Sheet.",
-        "height": 200,
-        "width": 760
+        "content": "## doc2action\n**Déclencheurs** : formulaire (PDF) **ou** webhook SAHub (`POST /webhook/doc2action`, en-tête `X-Doc2action-Token`, texte déjà extrait et module déjà classé) → **IA** : Gemini extrait les échéances (JSON structuré + citation) → **Validation** (logique LifeOS) : citation, seuil de confiance, dates, priorité, dédoublonnage → **Intégrations** : Google Sheets (journal) + Google Calendar (événements) + **retour des actions à SAHub** (page /echeances).\n\nAvant d'exécuter : sélectionner les credentials (Gemini, doc2action token ×2, Sheets, Calendar) et coller l'URL du Google Sheet.",
+        "height": 230,
+        "width": 900
       },
       "id": "d5df5e6a-c40a-47bb-bc76-32b85b1f6542",
       "name": "Note",
@@ -215,6 +218,74 @@
         0,
         0
       ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "doc2action",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "6f1c2a4e-3b7d-4c8e-9a51-0d2e7b9c4f13",
+      "name": "Webhook SAHub",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        560
+      ],
+      "webhookId": "0b8e5d2a-9c41-4f6e-b3a7-5e1d8c2f9a64"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Document envoyé par SAHub (jeton X-Doc2action-Token déjà vérifié par le nœud Webhook) :\n// le texte est déjà extrait et le module déjà classé, on saute l'extraction PDF.\nconst b = $input.first().json.body || {};\nconst text = (b.texte || '').toString().replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 30000);\nif (text.length < 20) {\n  throw new Error(`Texte vide ou trop court reçu de SAHub (resource_id=${b.resource_id}).`);\n}\nreturn [{ json: {\n  text, source: b.titre || `ressource ${b.resource_id}`, nb_caracteres: text.length,\n  origine: 'sahub', resource_id: String(b.resource_id ?? ''), lien_sahub: b.url || '',\n  module_sahub: b.module || '', callback_url: b.callback_url || ''\n} }];\n"
+      },
+      "id": "a3d9e1f7-2c5b-4e8a-8f60-7b1c9d4e2a35",
+      "name": "Préparer le texte (SAHub)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Seulement pour les documents venus de SAHub (pas pour le formulaire) :\n// toutes les actions validées sont renvoyées en un seul appel.\nconst ctx = $('Construire la requête Gemini').first().json;\nif (ctx.origine !== 'sahub' || !ctx.resource_id) return [];\nreturn [{ json: {\n  url: ctx.callback_url || 'http://127.0.0.1:8000/api/v1/integrations/n8n/actions',\n  body: { resource_id: Number(ctx.resource_id), actions: $input.all().map(i => i.json) }\n} }];\n"
+      },
+      "id": "c7e2b8d4-6a1f-4d3c-9e85-2f4a7b1d6c98",
+      "name": "Regrouper pour SAHub",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        660
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "e5b1d7c3-8f2a-4b6e-a194-3c8e6d2f7b51",
+      "name": "Renvoyer les actions à SAHub",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        660
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
     }
   ],
   "connections": {
@@ -285,6 +356,11 @@
             "node": "Planifiable ?",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Regrouper pour SAHub",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -294,6 +370,39 @@
         [
           {
             "node": "Créer l'événement Google Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook SAHub": {
+      "main": [
+        [
+          {
+            "node": "Préparer le texte (SAHub)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Préparer le texte (SAHub)": {
+      "main": [
+        [
+          {
+            "node": "Construire la requête Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Regrouper pour SAHub": {
+      "main": [
+        [
+          {
+            "node": "Renvoyer les actions à SAHub",
             "type": "main",
             "index": 0
           }

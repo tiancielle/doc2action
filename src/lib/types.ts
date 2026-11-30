@@ -86,6 +86,31 @@ export interface ProcessingJob {
   completedAt?: string;
 }
 
+// Échéances extraites par le workflow n8n doc2action (logique LifeOS)
+export type ActionKind = "deadline" | "examen" | "reunion" | "tache" | "info";
+export type ActionPriority = "en_retard" | "urgent" | "bientot" | "plus_tard" | "sans_date";
+export type ActionFilter = "a_venir" | "urgent" | "a_verifier";
+
+export interface DeadlineAction {
+  id: string;
+  resourceId: string;
+  moduleId?: string;
+  type: ActionKind;
+  titre: string;
+  /** Local date-time "YYYY-MM-DDTHH:mm:ss" (Africa/Casablanca), no timezone */
+  echeance?: string;
+  heureConnue: boolean;
+  priorite: ActionPriority;
+  citation?: string;
+  citationVerifiee: boolean;
+  confiance?: number;
+  flags?: string;
+  statut: "a_verifier" | "valide";
+  fait: boolean;
+  resourceTitle?: string;
+  moduleName?: string;
+}
+
 export type MatchType = "keyword" | "semantic" | "hybrid";
 
 export interface SearchResult {
