@@ -103,30 +103,70 @@ class ProcessingJob(Base):
     resource = relationship("Resource")
 
 
-class Action(Base):
-    """Échéance / action extraite d'un document par le workflow n8n doc2action (logique LifeOS).
+class PersonalSource(Base):
+    """Source personnelle déposée par un utilisateur (LifeOS) : message WhatsApp, e-mail, annonce, fichier.
 
-    Les dates sont naïves, en heure locale (Africa/Casablanca), comme dans LifeOS.
+    Privée : seul son propriétaire la voit, ainsi que les actions qui en sont extraites.
     """
-    __tablename__ = "actions"
-    __table_args__ = (UniqueConstraint("resource_id", "cle", name="uq_actions_resource_cle"),)
+    __tablename__ = "personal_sources"
 
     id = Column(Integer, primary_key=True, index=True)
-    resource_id = Column(Integer, ForeignKey("resources.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    titre = Column(String(255), nullable=False)
+    canal = Column(String(20), nullable=False, default="autre")  # whatsapp | email | annonce | autre
+    original_filename = Column(String(255), nullable=True)
+    texte = Column(Text, nullable=False)
+    statut = Column(String(20), nullable=False, default="en_attente")  # en_attente | traitee | erreur
+    erreur = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    owner = relationship("User")
+
+
+class Action(Base):
+    """Échéance / action extraite (logique LifeOS). Deux origines :
+
+    - un document SAHub (resource_id), via le workflow n8n doc2action : visible par tous ceux qui voient le document ;
+    - une source personnelle (source_id + owner_id), extraite par SAHub : privée.
+
+    Les dates sont naïves, en heure locale (Africa/Casablanca), comme dans LifeOS.
+    L'état « fait » est propre à chaque utilisateur (table action_states).
+    """
+    __tablename__ = "actions"
+    __table_args__ = (
+        UniqueConstraint("resource_id", "cle", name="uq_actions_resource_cle"),
+        UniqueConstraint("source_id", "cle", name="uq_actions_source_cle"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    resource_id = Column(Integer, ForeignKey("resources.id", ondelete="CASCADE"), nullable=True, index=True)
+    source_id = Column(Integer, ForeignKey("personal_sources.id", ondelete="CASCADE"), nullable=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # set for personal actions only
     module_id = Column(Integer, ForeignKey("modules.id"), nullable=True)
     cle = Column(String(32), nullable=False)  # clé de dédoublonnage LifeOS (titre normalisé + jour)
     type = Column(String(20), nullable=False)  # deadline | examen | reunion | tache | info
     titre = Column(String(255), nullable=False)
     echeance = Column(DateTime, nullable=True)
     heure_connue = Column(Boolean, nullable=False, default=False)
+    effort_min = Column(Integer, nullable=True)  # travail estimé (planificateur LifeOS)
     priorite = Column(String(20), nullable=False, default="sans_date")
     citation = Column(Text, nullable=True)
     citation_verifiee = Column(Boolean, nullable=False, default=False)
     confiance = Column(Float, nullable=True)
     flags = Column(String(255), nullable=True)
     statut = Column(String(20), nullable=False, default="a_verifier")  # a_verifier | valide
-    fait = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     resource = relationship("Resource")
+    source = relationship("PersonalSource")
     module = relationship("Module")
+
+
+class ActionState(Base):
+    """État personnel d'une action pour un utilisateur (« fait »)."""
+    __tablename__ = "action_states"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    action_id = Column(Integer, ForeignKey("actions.id", ondelete="CASCADE"), primary_key=True)
+    fait = Column(Boolean, nullable=False, default=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

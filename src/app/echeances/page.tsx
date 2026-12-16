@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ActionItem } from "@/components/actions/action-item";
 import { getActions, setActionDone } from "@/services/action-service";
-import { ActionFilter, DeadlineAction } from "@/lib/types";
+import { ActionFilter, ActionOrigin, DeadlineAction } from "@/lib/types";
 import { CalendarClock } from "lucide-react";
 import { toast } from "sonner";
 
@@ -17,21 +17,28 @@ const FILTERS: { value: ActionFilter | "toutes"; label: string }[] = [
   { value: "toutes", label: "Toutes" },
 ];
 
+const ORIGINS: { value: ActionOrigin | "toutes"; label: string }[] = [
+  { value: "toutes", label: "Cours + perso" },
+  { value: "cours", label: "Documents des cours" },
+  { value: "perso", label: "Mes sources" },
+];
+
 export default function EcheancesPage() {
   const [filter, setFilter] = useState<ActionFilter | "toutes">("a_venir");
+  const [origin, setOrigin] = useState<ActionOrigin | "toutes">("toutes");
   const [actions, setActions] = useState<DeadlineAction[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     setLoading(true);
-    getActions(filter === "toutes" ? undefined : filter)
+    getActions(filter === "toutes" ? undefined : filter, undefined, origin === "toutes" ? undefined : origin)
       .then(setActions)
       .catch((error) => {
         setActions([]);
         toast.error(error.message || "Impossible de charger les échéances");
       })
       .finally(() => setLoading(false));
-  }, [filter]);
+  }, [filter, origin]);
 
   const handleToggleDone = async (action: DeadlineAction, fait: boolean) => {
     try {
@@ -51,7 +58,7 @@ export default function EcheancesPage() {
   return (
     <DashboardLayout
       title="Échéances"
-      subtitle="Examens, rendus et réunions détectés automatiquement dans les documents (Gemini + validation LifeOS via n8n)."
+      subtitle="Examens, rendus et réunions détectés automatiquement dans les documents des cours (via n8n) et dans vos propres sources (Mon espace). « Fait » est personnel."
     >
       <div className="mb-6 flex flex-wrap gap-2">
         {FILTERS.map((f) => (
@@ -62,6 +69,17 @@ export default function EcheancesPage() {
             onClick={() => setFilter(f.value)}
           >
             {f.label}
+          </Button>
+        ))}
+        <div className="w-px bg-border mx-1" />
+        {ORIGINS.map((o) => (
+          <Button
+            key={o.value}
+            size="sm"
+            variant={origin === o.value ? "secondary" : "ghost"}
+            onClick={() => setOrigin(o.value)}
+          >
+            {o.label}
           </Button>
         ))}
       </div>

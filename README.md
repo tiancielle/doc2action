@@ -8,7 +8,10 @@ Plateforme de gestion des ressources pédagogiques full-stack avec Next.js front
 
 Le dossier [`n8n/`](n8n/) contient **doc2action**, le workflow n8n du projet. C'est la fusion de **SAHub** (point d'entrée des documents : dépôt et classification par Gemini) et de **LifeOS** (couche « actions » : extraction des échéances avec citation et validation déterministe) :
 SAHub (dépôt + « Analyser ») → webhook n8n → Gemini (JSON structuré) → validation LifeOS → Google Sheets (journal) + Google Calendar (événements) + retour des échéances dans SAHub (page **Échéances**, page du document, tableau de bord).
-Le workflow garde aussi un formulaire PDF autonome, utilisable sans SAHub.
+Le workflow garde aussi un formulaire autonome, utilisable sans SAHub. Il accepte un PDF, un PDF scanné, une photo ou un texte collé : les images et les scans sont transcrits par Gemini.
+Il évite les doublons dans l'agenda, pose des rappels et une couleur selon le type d'échéance, bascule sur un modèle de secours si Gemini est en panne et inscrit chaque échec dans le journal. Un second workflow, optionnel, envoie chaque matin un résumé des échéances par e-mail.
+
+Côté étudiant, **Mon espace** reprend LifeOS dans SAHub. On y dépose ses propres sources : message WhatsApp, e-mail, annonce, PDF, DOCX ou TXT. Gemini en extrait les échéances, puis le code de LifeOS (Malak) les vérifie : dates relatives, citation, confiance, doublons. **Mon planning** place des créneaux de travail avant chaque échéance, détecte conflits et surcharges, et exporte l'agenda en `.ics`.
 
 Installation, credentials et utilisation : voir [n8n/README.md](n8n/README.md).
 

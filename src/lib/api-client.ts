@@ -37,6 +37,12 @@ async function apiRequest<T>(
 
   const response = await fetch(url, { ...defaultOptions, ...options });
 
+  // Expired or foreign token (tokens are stored per origin and expire after ACCESS_TOKEN_EXPIRE_MINUTES):
+  // forget it so the app falls back to the login page instead of failing on every call.
+  if (response.status === 401 && token && !endpoint.startsWith("/api/v1/auth/login")) {
+    localStorage.removeItem("auth_token");
+  }
+
   if (!response.ok) {
     const errorData = await response.json().catch(() => null);
     throw new ApiError(

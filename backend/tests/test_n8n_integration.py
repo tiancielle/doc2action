@@ -13,7 +13,7 @@ from app.auth import get_password_hash
 from app.config import settings
 from app.database import Base, get_db
 from app.main import app
-from app.models import Action, DocumentType, Module, Resource, ResourceStatus, User, UserRole
+from app.models import Action, ActionState, DocumentType, Module, Resource, ResourceStatus, User, UserRole
 from app.services import n8n_client, processing_service
 from app.services.actions_service import parse_echeance, priorite
 from app.services.document_extractor import ExtractionResult
@@ -281,17 +281,22 @@ def test_list_filters_and_student_visibility(env):
     assert student_list[0]["resource_title"] == "annonce.pdf" and student_list[0]["module_name"] == "GenAI Textuelle"
     assert client.get(f"/api/v1/resources/{ids['draft']}/actions", headers=student).status_code == 403
 
-    # done actions leave "a_venir"
+    # "fait" is personal: it leaves the student's "a_venir", not the admin's
     demain = next(a for a in student_list if a["titre"] == "Demain")
-    client.patch(f"/api/v1/actions/{demain['id']}", json={"fait": True}, headers=student)
-    assert "Demain" not in titles(client.get("/api/v1/actions?filtre=a_venir", headers=admin))
+    assert client.patch(f"/api/v1/actions/{demain['id']}", json={"fait": True}, headers=student).json()["fait"] is True
+    assert "Demain" not in titles(client.get("/api/v1/actions?filtre=a_venir", headers=student))
+    assert "Demain" in titles(client.get("/api/v1/actions?filtre=a_venir", headers=admin))
+    # a student cannot correct a course action (only "fait")
+    assert client.patch(f"/api/v1/actions/{demain['id']}", json={"titre": "X"}, headers=student).status_code == 403
 
 
 def test_actions_require_login_and_are_deleted_with_resource(env):
     client, admin, _, ids, _ = env
     assert client.get("/api/v1/actions").status_code == 401
     post_actions(client, ids["pub"], [row("Examen", date_only(3), "examen")])
+    action_id = client.get(f"/api/v1/resources/{ids['pub']}/actions", headers=admin).json()[0]["id"]
+    client.patch(f"/api/v1/actions/{action_id}", json={"fait": True}, headers=admin)
     assert client.delete(f"/api/v1/resources/{ids['pub']}", headers=admin).status_code == 200
     db = TestingSessionLocal()
-    assert db.query(Action).count() == 0
+    assert db.query(Action).count() == 0 and db.query(ActionState).count() == 0
     db.close()

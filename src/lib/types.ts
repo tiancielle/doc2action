@@ -91,24 +91,70 @@ export type ActionKind = "deadline" | "examen" | "reunion" | "tache" | "info";
 export type ActionPriority = "en_retard" | "urgent" | "bientot" | "plus_tard" | "sans_date";
 export type ActionFilter = "a_venir" | "urgent" | "a_verifier";
 
+export type ActionOrigin = "cours" | "perso";
+
 export interface DeadlineAction {
   id: string;
-  resourceId: string;
+  /** Set for course actions (SAHub document, extracted by n8n) */
+  resourceId?: string;
+  /** Set for personal actions (my own sources, LifeOS) */
+  sourceId?: string;
+  origine: ActionOrigin;
   moduleId?: string;
   type: ActionKind;
   titre: string;
   /** Local date-time "YYYY-MM-DDTHH:mm:ss" (Africa/Casablanca), no timezone */
   echeance?: string;
   heureConnue: boolean;
+  effortMin?: number;
   priorite: ActionPriority;
   citation?: string;
   citationVerifiee: boolean;
   confiance?: number;
   flags?: string;
   statut: "a_verifier" | "valide";
+  /** Done for the current user */
   fait: boolean;
   resourceTitle?: string;
+  sourceTitle?: string;
   moduleName?: string;
+}
+
+export type SourceChannel = "whatsapp" | "email" | "annonce" | "autre";
+
+export interface PersonalSource {
+  id: string;
+  titre: string;
+  canal: SourceChannel;
+  originalFilename?: string;
+  statut: "en_attente" | "traitee" | "erreur";
+  erreur?: string;
+  createdAt?: string;
+  nbActions: number;
+  nbAVerifier: number;
+  apercu: string;
+}
+
+export interface PersonalSourceResult {
+  source: PersonalSource;
+  actions: DeadlineAction[];
+  doublonsIgnores: number;
+}
+
+export interface PlanningBlock {
+  actionId: string;
+  titre: string;
+  debut: string;
+  fin: string;
+  echeance?: string;
+}
+
+export interface Planning {
+  brief: string;
+  onTrack: number | null;
+  blocks: PlanningBlock[];
+  unplaced: { actionId: string; titre: string; echeance?: string; blocsManquants: number }[];
+  conflicts: { type: "clash" | "crunch"; jour: string; actions: { actionId: string; titre: string; echeance?: string }[] }[];
 }
 
 export type MatchType = "keyword" | "semantic" | "hybrid";

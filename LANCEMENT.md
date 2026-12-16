@@ -49,7 +49,7 @@ uvicorn app.main:app --reload --port 8000
 ```
 - C'est prêt quand le terminal affiche `Application startup complete`. La documentation de l'API est sur http://127.0.0.1:8000/docs.
 - **Utilisez `.venv`, pas `venv`** : le dossier `backend\venv` est un ancien environnement qui n'a pas toutes les dépendances (voir le dépannage).
-- La table `actions` (échéances) est créée automatiquement au démarrage si elle n'existe pas. Avec Alembic, faites plutôt `alembic stamp add_started_at_to_processing_jobs`, puis `alembic upgrade head`, sur une base qui ne contient pas encore la table.
+- Les tables de la couche actions (`actions`, `personal_sources`, `action_states`) sont créées automatiquement au démarrage si elles n'existent pas. Votre base `data\sahub.db` est déjà sous Alembic (révision `add_actions_table`) : après une future migration, lancez `.venv\Scripts\alembic upgrade head`.
 
 ## 3. Frontend SAHub (terminal 2, port 3000)
 
@@ -117,9 +117,17 @@ Avant de commencer : les 3 terminaux tournent, n8n affiche `Activated workflow`,
 3. **n8n au travail** (20 s) : dans n8n, l'onglet *Executions* montre l'exécution venue du webhook : Gemini, puis validation, puis Sheets, Calendar et retour à SAHub.
 4. **Échéances dans SAHub** (1 min) : ouvrez **Échéances** dans le menu. Les 4 échéances s'affichent, triées par date : réunion du 03/12 à 14:30, TD2 du 04/12 à 18:00, carte d'étudiant le 12/12, examen du 12/12 à 09:00. Chacune porte sa priorité en couleur et le badge *Vérifiée*. Cochez « fait » sur l'une d'elles. Ouvrez ensuite le document source (lien sous l'échéance) : la section **Échéances détectées** montre les citations exactes. Le **tableau de bord** affiche les 3 prochaines échéances.
 5. **Agenda et journal** (1 min) : Google Calendar contient 3 événements. Leur description donne la citation et le lien vers le document SAHub, et l'information sans date n'y figure pas. Le Sheet `Journal` contient 4 lignes avec `resource_id` et `lien_sahub`.
-6. **Message à faire passer** (1 min) : l'IA propose, des règles déterministes vérifient. Une citation absente du texte ou une confiance inférieure à 0,6 donnent une action « à vérifier », qui n'est jamais ajoutée à l'agenda.
+6. **Côté étudiant : la partie LifeOS** (2 min, à ajouter si vous avez le temps) :
+   - Déconnectez-vous, puis connectez-vous avec `etudiant@demo.com` / `demo123`.
+   - Dans **Mon espace**, choisissez « Message WhatsApp » et collez un extrait de discussion de classe, par exemple : « le rapport de Computer Vision est à rendre vendredi prochain avant 23h59 », « contrôle de Big Data le 10/12/2026 à 9h », « réunion demain 14h ».
+   - Cliquez sur **Extraire les échéances**. Une échéance à date relative (« vendredi prochain », « demain ») est calculée par le code de LifeOS, puis mise **à vérifier** : validez-la ou rejetez-la.
+   - **Mon planning** montre les créneaux de travail de 1 h 30 placés avant chaque échéance, les conflits et le score « dans les temps ». **Exporter mon agenda (.ics)** télécharge un fichier à importer dans n'importe quel agenda.
+   - Ces sources et échéances sont privées : un autre étudiant ne les voit pas, et la case « fait » est personnelle.
+7. **Message à faire passer** (1 min) : l'IA propose, des règles déterministes vérifient. Une citation absente du texte ou une confiance inférieure à 0,6 donnent une action « à vérifier », qui n'est jamais ajoutée à l'agenda ni au planning.
 
-Variante sans SAHub : le formulaire du workflow n8n (nœud `Formulaire de dépôt`) accepte un PDF directement. Les actions vont alors dans le Sheet et l'agenda, mais pas dans SAHub.
+Variante sans SAHub : le formulaire du workflow n8n (nœud `Formulaire de dépôt`) accepte directement un PDF, un PDF scanné, une photo de l'annonce ou un texte collé. Les actions vont alors dans le Sheet et l'agenda, mais pas dans SAHub.
+
+**Montrer le workflow au professeur** (2 min) : ouvrez `doc2action – documents → actions traçables` dans n8n. Les cadres colorés numérotés ① à ⑥ suivent le parcours, et chaque nœud porte une courte légende. Ouvrez l'onglet *Executions*, puis cliquez sur la dernière exécution : le chemin réellement suivi s'affiche en vert. Pour montrer l'anti-doublon, redéposez le même fichier : aucun nouvel événement n'apparaît dans l'agenda.
 
 ---
 
@@ -140,6 +148,10 @@ Variante sans SAHub : le formulaire du workflow n8n (nœud `Formulaire de dépô
 | Backend : `n8n injoignable … (ReadTimeout / ConnectError)` | n8n arrêté ou pas encore prêt | Sans gravité : le document reste classé. Relancez « Analyser » quand n8n est prêt. |
 | Backend : `N8N_WEBHOOK_URL vide` | Variable absente de `.env` | Ajoutez les variables de la section 5. |
 | Nœud `Renvoyer les actions à SAHub` : *The service refused the connection* | Backend arrêté, ou URL de retour en `localhost` (n8n tente l'IPv6 `::1`) | Lancez le backend et gardez `SAHUB_API_URL=http://127.0.0.1:8000`. |
+| Page 404 ou mauvaise application sur http://localhost:3000 | Une autre application Next.js (par exemple `C:\dev\AgentFlow\web`) occupe déjà le port 3000, et SAHub démarre alors sur 3001 | Arrêtez l'autre application, puis relancez `npm run dev` dans `SAHub`. Le terminal doit afficher `Local: http://localhost:3000`. |
+| `OPTIONS … 400 Bad Request` dans le terminal du backend | Le frontend tourne sur un port absent de `ALLOWED_ORIGINS` (3001 par exemple) | Relancez le frontend sur le port 3000, ou ajoutez l'origine à `ALLOWED_ORIGINS`. |
+| « Not authenticated » après un changement de port ou au bout d'une heure | Le jeton de connexion est stocké par adresse (port) et expire après `ACCESS_TOKEN_EXPIRE_MINUTES` | Reconnectez-vous. L'application vous renvoie désormais d'elle-même vers la page de connexion. |
+| Mon espace : source « Erreur » | Gemini est indisponible (503/429) ou la clé est invalide | Cliquez sur **Réessayer** sur la source. Pour une clé invalide, voir plus haut. |
 | Rien dans `/echeances` après l'analyse | Le workflow n'a pas tourné ou a échoué | Regardez l'onglet *Executions* de n8n : le nœud en rouge donne la raison. |
 | Mot de passe n8n oublié | — | Arrêtez n8n, sauvegardez `%USERPROFILE%\.n8n\database.sqlite`, lancez `npx n8n user-management:reset` (workflows et credentials conservés), puis relancez n8n et recréez le compte. |
 | Événements en double dans l'agenda | Le même document a été analysé plusieurs fois | Supprimez les doublons dans Google Calendar. SAHub, lui, ne duplique pas les échéances. |

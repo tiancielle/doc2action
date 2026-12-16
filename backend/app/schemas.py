@@ -127,21 +127,25 @@ class N8nActionsPayload(BaseModel):
 
 class ActionResponse(BaseModel):
     id: int
-    resource_id: int
+    resource_id: Optional[int] = None
+    source_id: Optional[int] = None
     module_id: Optional[int] = None
+    origine: str = "cours"  # cours (document SAHub, via n8n) | perso (source personnelle)
     type: str
     titre: str
     echeance: Optional[datetime] = None
     heure_connue: bool
+    effort_min: Optional[int] = None
     priorite: str
     citation: Optional[str] = None
     citation_verifiee: bool
     confiance: Optional[float] = None
     flags: Optional[str] = None
     statut: str
-    fait: bool
+    fait: bool = False  # for the current user
     created_at: Optional[datetime] = None
     resource_title: Optional[str] = None
+    source_title: Optional[str] = None
     module_name: Optional[str] = None
 
     class Config:
@@ -149,7 +153,36 @@ class ActionResponse(BaseModel):
 
 
 class ActionUpdate(BaseModel):
-    fait: bool
+    """fait : pour soi. Les autres champs : propriétaire (action perso) ou professeur/admin (action de cours)."""
+    fait: Optional[bool] = None
+    statut: Optional[str] = Field(None, pattern="^(a_verifier|valide)$")
+    titre: Optional[str] = Field(None, min_length=1, max_length=255)
+    type: Optional[str] = Field(None, pattern="^(deadline|examen|reunion|tache|info)$")
+    echeance: Optional[datetime] = None
+    heure_connue: Optional[bool] = None
+    effort_min: Optional[int] = Field(None, ge=0, le=6000)
+
+
+class PersonalSourceResponse(BaseModel):
+    id: int
+    titre: str
+    canal: str
+    original_filename: Optional[str] = None
+    statut: str
+    erreur: Optional[str] = None
+    created_at: Optional[datetime] = None
+    nb_actions: int = 0
+    nb_a_verifier: int = 0
+    apercu: str = ""
+
+    class Config:
+        from_attributes = True
+
+
+class PersonalSourceResult(BaseModel):
+    source: PersonalSourceResponse
+    actions: list[ActionResponse] = Field(default_factory=list)
+    doublons_ignores: int = 0
 
 
 # Dashboard Stats

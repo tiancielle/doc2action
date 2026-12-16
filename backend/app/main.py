@@ -2,7 +2,8 @@ from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, F
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+import tempfile
 import os
 import io
 import hmac
@@ -10,19 +11,26 @@ import zipfile
 import hashlib
 import uuid
 from urllib.parse import quote
-from fastapi.responses import StreamingResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response, StreamingResponse
 from typing import Literal, Optional, List
 
 from app.database import get_db, engine, Base
-from app.models import User, Module, Resource, UserRole, ResourceStatus, DocumentType, ProcessingJob, Action
+from app.models import User, Module, Resource, UserRole, ResourceStatus, DocumentType, ProcessingJob, Action, ActionState, PersonalSource
 from app.schemas import (
     UserCreate, UserResponse, UserLogin, Token,
     ModuleCreate, ModuleUpdate, ModuleResponse,
     ResourceCreate, ResourceUpdate, ResourceResponse, ResourceListResponse,
     ProcessingJobResponse, DashboardStats,
-    N8nActionsPayload, ActionResponse, ActionUpdate,
+    N8nActionsPayload, ActionResponse, ActionUpdate, PersonalSourceResponse, PersonalSourceResult,
 )
-from app.services.actions_service import matches_filter, priorite, sort_key, sync_actions
+from app.services import personal_extraction
+from app.services.actions.validation import action_key
+from app.services.actions_service import (
+    calendar_ics, done_ids, matches_filter, planning, priorite, set_done, sort_key, store_personal_actions,
+    sync_actions, visible_actions_query,
+)
+from app.services.document_extractor import extract_text
 from app.auth import (
     verify_password, get_password_hash, create_access_token,
     get_current_user, require_admin, require_professor_or_admin,
@@ -343,7 +351,10 @@ async def delete_resource(
     if os.path.exists(resource.file_path):
         os.remove(resource.file_path)
 
-    db.query(Action).filter(Action.resource_id == resource_id).delete()  # SQLite does not enforce ON DELETE CASCADE
+    action_ids = [aid for (aid,) in db.query(Action.id).filter(Action.resource_id == resource_id).all()]
+    if action_ids:  # SQLite does not enforce ON DELETE CASCADE
+        db.query(ActionState).filter(ActionState.action_id.in_(action_ids)).delete(synchronize_session=False)
+        db.query(Action).filter(Action.id.in_(action_ids)).delete(synchronize_session=False)
     db.delete(resource)
     db.commit()
     return {"message": "Resource deleted successfully"}
@@ -613,20 +624,54 @@ def analyze_resource(  # sync: runs in threadpool, Gemini call is blocking
     return ResourceResponse.model_validate(resource)
 
 
-# Actions: échéances extraites par le workflow n8n doc2action (logique LifeOS)
-def _action_response(a: Action, now: datetime) -> ActionResponse:
-    response = ActionResponse.model_validate(a)
-    response.priorite = priorite(a.echeance, a.heure_connue, now)  # depends on today: recomputed on read
-    response.resource_title = a.resource.title if a.resource else None
-    response.module_name = a.module.name if a.module else None
+# Actions (logique LifeOS) : documents SAHub via n8n + sources personnelles des utilisateurs
+def _action_responses(db: Session, user: User, actions: List[Action], now: datetime) -> List[ActionResponse]:
+    done = done_ids(db, user, (a.id for a in actions))
+    out = []
+    for a in actions:
+        response = ActionResponse.model_validate(a)
+        response.priorite = priorite(a.echeance, a.heure_connue, now)  # depends on today: recomputed on read
+        response.fait = a.id in done
+        response.origine = "perso" if a.source_id else "cours"
+        response.resource_title = a.resource.title if a.resource else None
+        response.source_title = a.source.titre if a.source else None
+        response.module_name = a.module.name if a.module else None
+        out.append(response)
+    return out
+
+
+def _source_response(db: Session, source: PersonalSource) -> PersonalSourceResponse:
+    response = PersonalSourceResponse.model_validate(source)
+    actions = db.query(Action).filter(Action.source_id == source.id).all()
+    response.nb_actions = len(actions)
+    response.nb_a_verifier = sum(a.statut == "a_verifier" for a in actions)
+    response.apercu = " ".join(source.texte.split())[:160]
     return response
 
 
-def _visible_actions_query(db: Session, current_user: User):
-    query = db.query(Action).join(Resource, Action.resource_id == Resource.id)
-    if current_user.role == UserRole.STUDENT:  # same rule as the resources: published only
-        query = query.filter(Resource.status == ResourceStatus.PUBLISHED)
-    return query
+def _get_own_source(db: Session, source_id: int, user: User) -> PersonalSource:
+    source = db.query(PersonalSource).filter(PersonalSource.id == source_id, PersonalSource.owner_id == user.id).first()
+    if not source:
+        raise HTTPException(status_code=404, detail="Source introuvable")
+    return source
+
+
+def _process_source(db: Session, source: PersonalSource, user: User) -> PersonalSourceResult:
+    """Extraction LifeOS (Gemini) + validation déterministe. En cas d'échec, la source passe en « erreur »."""
+    try:
+        raw = personal_extraction.extract(source.texte, date.today())
+        result = store_personal_actions(db, source, raw, date.today())
+        source.statut, source.erreur = "traitee", None
+        logging.getLogger(__name__).info(f"Source perso {source.id} ({user.email}) : {result}")
+    except personal_extraction.ExtractionError as e:
+        source.statut, source.erreur = "erreur", str(e)[:500]
+        result = {"doublons_ignores": 0}
+    db.commit()
+    db.refresh(source)
+    actions = sorted(db.query(Action).filter(Action.source_id == source.id).all(), key=sort_key)
+    return PersonalSourceResult(source=_source_response(db, source),
+                                actions=_action_responses(db, user, actions, datetime.now()),
+                                doublons_ignores=result.get("doublons_ignores", 0))
 
 
 @app.post("/api/v1/integrations/n8n/actions")
@@ -660,26 +705,32 @@ def get_resource_actions(
         raise HTTPException(status_code=404, detail="Resource not found")
     if current_user.role == UserRole.STUDENT and resource.status != ResourceStatus.PUBLISHED:
         raise HTTPException(status_code=403, detail="Access denied")
-    now = datetime.now()
-    actions = db.query(Action).filter(Action.resource_id == resource_id).all()
-    return [_action_response(a, now) for a in sorted(actions, key=sort_key)]
+    actions = sorted(db.query(Action).filter(Action.resource_id == resource_id).all(), key=sort_key)
+    return _action_responses(db, current_user, actions, datetime.now())
 
 
 @app.get("/api/v1/actions", response_model=List[ActionResponse])
 def list_actions(
     filtre: Optional[Literal["a_venir", "urgent", "a_verifier"]] = None,
+    origine: Optional[Literal["cours", "perso"]] = None,
     module_id: Optional[int] = None,
     limit: int = 200,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Toutes les échéances visibles, triées par date. Filtres : a_venir, urgent, a_verifier."""
-    query = _visible_actions_query(db, current_user)
+    """Échéances visibles (documents SAHub + sources personnelles), triées par date."""
+    query = visible_actions_query(db, current_user)
+    if origine == "cours":
+        query = query.filter(Action.resource_id.isnot(None))
+    elif origine == "perso":
+        query = query.filter(Action.owner_id == current_user.id)
     if module_id:
         query = query.filter(Action.module_id == module_id)
+    actions = query.all()
+    done = done_ids(db, current_user, (a.id for a in actions))
     now = datetime.now()
-    actions = [a for a in query.all() if matches_filter(a, filtre, now)]
-    return [_action_response(a, now) for a in sorted(actions, key=sort_key)[:limit]]
+    actions = sorted((a for a in actions if matches_filter(a, filtre, a.id in done, now)), key=sort_key)[:limit]
+    return _action_responses(db, current_user, actions, now)
 
 
 @app.patch("/api/v1/actions/{action_id}", response_model=ActionResponse)
@@ -689,13 +740,140 @@ def update_action(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    action = _visible_actions_query(db, current_user).filter(Action.id == action_id).first()
+    """« fait » : pour soi. Correction (statut, titre, date, type, effort) : propriétaire ou professeur/admin."""
+    action = visible_actions_query(db, current_user).filter(Action.id == action_id).first()
     if not action:
         raise HTTPException(status_code=404, detail="Action not found")
-    action.fait = update.fait
-    db.commit()
+    changes = update.model_dump(exclude_unset=True)
+    fait = changes.pop("fait", None)
+    if changes:
+        can_edit = (action.owner_id == current_user.id if action.source_id
+                    else current_user.role in (UserRole.PROFESSOR, UserRole.ADMIN))
+        if not can_edit:
+            raise HTTPException(status_code=403, detail="Seul le propriétaire (ou un professeur) peut corriger cette échéance")
+        if "echeance" in changes and changes["echeance"] is not None:
+            changes["echeance"] = changes["echeance"].replace(tzinfo=None)
+        for field, value in changes.items():
+            setattr(action, field, value)
+        if {"titre", "echeance"} & changes.keys():
+            action.cle = action_key(action.titre, action.echeance)
+        action.priorite = priorite(action.echeance, action.heure_connue)
+        db.commit()
+    if fait is not None:
+        set_done(db, current_user, action, fait)
     db.refresh(action)
-    return _action_response(action, datetime.now())
+    return _action_responses(db, current_user, [action], datetime.now())[0]
+
+
+@app.delete("/api/v1/actions/{action_id}")
+def delete_action(
+    action_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Rejeter une action personnelle (fausse détection)."""
+    action = db.query(Action).filter(Action.id == action_id, Action.owner_id == current_user.id).first()
+    if not action:
+        raise HTTPException(status_code=404, detail="Action not found")
+    db.query(ActionState).filter(ActionState.action_id == action.id).delete()
+    db.delete(action)
+    db.commit()
+    return {"message": "Échéance supprimée"}
+
+
+# Espace personnel (LifeOS) : sources déposées par l'utilisateur, planning, export agenda
+CANAUX = ("whatsapp", "email", "annonce", "autre")
+PERSONAL_MIME = {
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/plain": ".txt",
+}
+
+
+@app.get("/api/v1/me/sources", response_model=List[PersonalSourceResponse])
+def list_my_sources(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    sources = db.query(PersonalSource).filter(PersonalSource.owner_id == current_user.id) \
+        .order_by(PersonalSource.created_at.desc(), PersonalSource.id.desc()).all()
+    return [_source_response(db, s) for s in sources]
+
+
+@app.post("/api/v1/me/sources", response_model=PersonalSourceResult)
+async def create_my_source(
+    canal: str = Form("autre"),
+    titre: Optional[str] = Form(None),
+    texte: Optional[str] = Form(None),
+    file: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Déposer un message (WhatsApp, e-mail, annonce) ou un fichier PDF/DOCX/TXT : les échéances en sont extraites."""
+    if canal not in CANAUX:
+        raise HTTPException(status_code=400, detail=f"Canal invalide (valeurs : {', '.join(CANAUX)})")
+    filename = None
+    if file is not None and file.filename:
+        if file.content_type not in PERSONAL_MIME:
+            raise HTTPException(status_code=400, detail="Seuls les fichiers PDF, DOCX et TXT sont acceptés")
+        content = await file.read()
+        if len(content) > settings.max_upload_size:
+            raise HTTPException(status_code=400, detail="Fichier trop volumineux")
+        filename = file.filename
+        if file.content_type == "text/plain":
+            texte = content.decode("utf-8", errors="ignore")
+        else:
+            with tempfile.NamedTemporaryFile(suffix=PERSONAL_MIME[file.content_type], delete=False) as tmp:
+                tmp.write(content)
+            try:
+                extraction = extract_text(tmp.name, file.content_type)
+            finally:
+                os.remove(tmp.name)
+            if not extraction.success:
+                detail = "PDF scanné (image) : utilisez un PDF qui contient du texte" if extraction.is_scanned \
+                    else f"Lecture du fichier impossible : {extraction.error_message}"
+                raise HTTPException(status_code=400, detail=detail)
+            texte = extraction.text
+    texte = (texte or "").strip()
+    if len(texte) < 10:
+        raise HTTPException(status_code=400, detail="Collez un texte ou joignez un fichier (10 caractères minimum)")
+    titre = (titre or "").strip() or filename or " ".join(texte.split())[:60]
+    source = PersonalSource(owner_id=current_user.id, titre=titre[:255], canal=canal,
+                            original_filename=filename, texte=texte, statut="en_attente")
+    db.add(source)
+    db.commit()
+    db.refresh(source)
+    return await run_in_threadpool(_process_source, db, source, current_user)  # blocking LLM call
+
+
+@app.post("/api/v1/me/sources/{source_id}/retry", response_model=PersonalSourceResult)
+def retry_my_source(source_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return _process_source(db, _get_own_source(db, source_id, current_user), current_user)
+
+
+@app.delete("/api/v1/me/sources/{source_id}")
+def delete_my_source(source_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    source = _get_own_source(db, source_id, current_user)
+    ids = [aid for (aid,) in db.query(Action.id).filter(Action.source_id == source.id).all()]
+    if ids:
+        db.query(ActionState).filter(ActionState.action_id.in_(ids)).delete(synchronize_session=False)
+        db.query(Action).filter(Action.id.in_(ids)).delete(synchronize_session=False)
+    db.delete(source)
+    db.commit()
+    return {"message": "Source et échéances associées supprimées"}
+
+
+@app.get("/api/v1/me/planning")
+def my_planning(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Planificateur LifeOS : blocs de travail avant chaque échéance, conflits, surcharge, score."""
+    return planning(db, current_user)
+
+
+@app.get("/api/v1/me/calendar.ics")
+def my_calendar(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Export iCalendar (avec rappel la veille) de mes échéances validées, à importer dans Google/Outlook."""
+    return Response(
+        content=calendar_ics(db, current_user),
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="mes-echeances-sahub.ics"'},
+    )
 
 
 if __name__ == "__main__":

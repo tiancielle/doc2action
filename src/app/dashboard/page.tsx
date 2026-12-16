@@ -28,10 +28,14 @@ export default function DashboardPage() {
   const [upcoming, setUpcoming] = useState<DeadlineAction[]>([]);
 
   useEffect(() => {
-    loadData();
-  }, [currentRole]);
+    // Wait for the session: before it is known (or when logged out) the API answers 401
+    if (!user) return;
+    loadData().catch(() => undefined); // DashboardLayout redirects to /login when the session is gone
+  }, [user, currentRole]);
 
   const loadData = async () => {
+    getActions("a_venir", 3).then(setUpcoming).catch(() => setUpcoming([]));
+
     const allResources = await getResources({ status: "published" });
     setResources(allResources);
 
@@ -43,8 +47,6 @@ export default function DashboardPage() {
 
     const allModules = await getAllModules();
     setModules(allModules);
-
-    getActions("a_venir", 3).then(setUpcoming).catch(() => setUpcoming([]));
   };
 
   const stats = {
