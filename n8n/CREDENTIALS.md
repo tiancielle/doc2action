@@ -6,28 +6,33 @@
 
 | # | Service | Utilisé par le nœud | Type d'identifiant n8n | Droits requis | Gratuit ? |
 |---|---|---|---|---|---|
-| 1 | Google Gemini API | `Gemini – classer et extraire` | **Header Auth** | appel de `generateContent` (clé API AI Studio) | Oui (quota gratuit) |
+| 1 | Google Gemini API | `Gemini – classer et extraire`, `Gemini – lire l'image (OCR)`, `Gemini – modèle de secours` | **Header Auth** | appel de `generateContent` (clé API AI Studio) | Oui (quota gratuit) |
 | 4 | Jeton SAHub ↔ n8n | `Webhook SAHub` (vérification) et `Renvoyer les actions à SAHub` (envoi) | **Header Auth** « doc2action token » : Name `X-Doc2action-Token`, Value = la même valeur que `N8N_WEBHOOK_TOKEN` dans `backend\.env` | secret partagé, choisi par vous | — |
-| 2 | Google Sheets | `Journal Google Sheets` | **Google Sheets OAuth2 API** | lecture et écriture des feuilles (`spreadsheets`) | Oui |
-| 3 | Google Calendar | `Créer l'événement Google Calendar` | **Google Calendar OAuth2 API** | création d'événements (`calendar.events`) | Oui |
+| 2 | Google Sheets | `Journal Google Sheets`, `Journaliser l'erreur` | **Google Sheets OAuth2 API** | lecture et écriture des feuilles (`spreadsheets`) | Oui |
+| 3 | Google Calendar | `Chercher l'événement dans l'agenda`, `Créer l'événement Google Calendar` (et `Lire les échéances à venir` du résumé) | **Google Calendar OAuth2 API** | lecture et création d'événements (`calendar.events`) | Oui |
+| 5 | Gmail (optionnel) | `Envoyer par Gmail` (workflow résumé quotidien) | **Gmail OAuth2 API** | envoi d'e-mails (`gmail.send`) | Oui |
 | — | Formulaire n8n | `Formulaire de dépôt` | aucun | — | — |
 
 ## 2. Variables et paramètres
 
 | Nom | Où | Valeur par défaut | Rôle |
 |---|---|---|---|
-| `MODEL` | nœud `Construire la requête Gemini` | `gemini-2.5-flash` | Modèle Gemini utilisé |
+| `MODEL` | nœud `Construire la requête Gemini` | `gemini-2.5-flash` | Modèle Gemini principal (Google peut servir une version plus récente : voir la colonne `modele` du journal) |
+| `MODEL` (OCR) | nœud `Construire la requête OCR` | `gemini-2.5-flash` | Modèle qui transcrit les photos et PDF scannés |
+| Modèle de secours | nœud `Gemini – modèle de secours` → URL | `gemini-2.5-flash-lite` | Utilisé si le modèle principal échoue après 4 essais |
+| `RAPPELS`, `COULEURS` | nœud `Garder les nouveaux événements` | voir README | Rappels (minutes avant) et couleur de l'événement selon le type |
 | `CONFIANCE_MIN` | nœud `Valider les actions (logique LifeOS)` | `0.6` | Seuil de confiance en dessous duquel une action n'est pas planifiée |
 | `MODULES` | nœud `Construire la requête Gemini` | liste des modules EMSI | Catégories possibles pour la classification |
 | `TZ` | nœuds Code | `Africa/Casablanca` | Fuseau de résolution des dates |
 | Fuseau du workflow | Workflow → Settings → Timezone | `Africa/Casablanca` | Heure des événements Calendar |
-| URL du Google Sheet | nœud `Journal Google Sheets` → Document | *à renseigner* | Journal des actions |
+| URL du Google Sheet | nœuds `Journal Google Sheets` et `Journaliser l'erreur` → Document | *à renseigner* | Journal des actions et des erreurs |
 | Nom de l'onglet | nœud `Journal Google Sheets` → Sheet | `Journal` | Onglet cible |
 | Calendrier | nœud `Créer l'événement…` → Calendar | `primary` | Calendrier principal du compte |
 | `GENERIC_TIMEZONE` | variable d'environnement Docker (optionnelle) | `Africa/Casablanca` | Fuseau par défaut de n8n |
 | `N8N_WEBHOOK_URL` | `backend\.env` (SAHub) | `http://localhost:5678/webhook/doc2action` | Où SAHub envoie les documents classés (vide = intégration désactivée) |
 | `N8N_WEBHOOK_TOKEN` | `backend\.env` (SAHub) | *à choisir* | Secret `X-Doc2action-Token`, identique au credential « doc2action token » |
 | `SAHUB_API_URL` | `backend\.env` (SAHub) | `http://127.0.0.1:8000` | Adresse de retour des actions (envoyée à n8n dans `callback_url`) |
+| `DESTINATAIRE`, `JOURS` | nœud `Paramètres` du résumé quotidien | *à renseigner*, `7` | Adresse qui reçoit le résumé, période couverte |
 
 ## 3. Créer les connexions sur une nouvelle machine
 
@@ -37,7 +42,7 @@
    - **Name** : `x-goog-api-key`
    - **Value** : votre clé
    - Nom du credential : `Gemini API key`
-3. Dans le nœud `Gemini – classer et extraire`, sélectionnez ce credential.
+3. Sélectionnez ce credential dans les **trois** nœuds Gemini : `Gemini – classer et extraire`, `Gemini – lire l'image (OCR)` et `Gemini – modèle de secours`.
 4. Test rapide (PowerShell) :
    ```powershell
    $key = "VOTRE_CLE"
@@ -60,10 +65,15 @@
 ### 3.3 Google Sheets OAuth2 API
 1. Dans n8n : **Credentials → Add credential → Google Sheets OAuth2 API**.
 2. Collez le Client ID et le Client Secret, puis cliquez sur **Sign in with Google** et acceptez les autorisations.
-3. Sélectionnez ce credential dans le nœud `Journal Google Sheets`.
+3. Sélectionnez ce credential dans les nœuds `Journal Google Sheets` et `Journaliser l'erreur`, et collez l'URL du Sheet dans leur champ **Document**.
 
 ### 3.4 Google Calendar OAuth2 API
-Même procédure que pour Sheets, avec le type **Google Calendar OAuth2 API**, puis sélectionnez-le dans le nœud `Créer l'événement Google Calendar`.
+Même procédure que pour Sheets, avec le type **Google Calendar OAuth2 API**, puis sélectionnez-le dans les nœuds `Chercher l'événement dans l'agenda` et `Créer l'événement Google Calendar` (et `Lire les échéances à venir` du résumé quotidien).
+
+### 3.4 bis Gmail OAuth2 API (résumé quotidien, optionnel)
+1. Dans la console Google Cloud, activez aussi **Gmail API** (même projet, même client OAuth).
+2. Dans n8n : **Credentials → Add credential → Gmail OAuth2 API**, collez le même Client ID et Client Secret, puis **Sign in with Google**.
+3. Sélectionnez-le dans le nœud `Envoyer par Gmail` du workflow `doc2action – résumé quotidien par e-mail`.
 
 ### 3.5 Jeton SAHub ↔ n8n (Header Auth « doc2action token »)
 1. Choisissez un secret long, par exemple en PowerShell :
@@ -79,5 +89,5 @@ Même procédure que pour Sheets, avec le type **Google Calendar OAuth2 API**, p
 
 ## 4. Points de vigilance
 - Le mode « Testing » de l'écran de consentement Google expire les jetons au bout de 7 jours : il suffit alors de cliquer à nouveau sur *Sign in with Google*.
-- Le quota gratuit Gemini est limité. Le nœud HTTP réessaie automatiquement 4 fois avec 5 s d'attente.
+- Le quota gratuit Gemini est limité. Le nœud HTTP réessaie automatiquement 4 fois avec 5 s d'attente, puis passe au modèle de secours. Une photo ou un PDF scanné consomme un appel de plus (OCR).
 - Ne partagez pas la clé Gemini : chaque utilisateur crée la sienne (étape 3.1).

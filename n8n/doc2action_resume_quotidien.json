@@ -1,0 +1,194 @@
+{
+  "name": "doc2action – résumé quotidien par e-mail",
+  "id": "doc2action0002",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "# doc2action — résumé quotidien\nChaque matin, un e-mail récapitule les échéances des 7 prochains jours créées par doc2action, avec les **conflits d'horaire** et les **journées chargées** (règles LifeOS, sans IA).\n\nAvant de publier : renseigner `DESTINATAIRE` dans « Paramètres », puis choisir les credentials Google Calendar et Gmail.",
+        "width": 1160,
+        "height": 200,
+        "color": 7
+      },
+      "id": "25873ff9-38b2-4c10-aea2-54a529611ae7",
+      "name": "Titre",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "content": "",
+        "width": 1160,
+        "height": 260,
+        "color": 5
+      },
+      "id": "39cfb028-16e5-49dc-ab7c-c06b187e46aa",
+      "name": "Cadre",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "040faaa4-43e3-4a02-a8a1-3e2ac5ff6b8d",
+      "name": "Chaque matin à 7 h 30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "notes": "Déclencheur planifié",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== À modifier =====\nconst DESTINATAIRE = '';      // votre adresse e-mail\nconst JOURS = 7;              // période couverte par le résumé\n// ======================\nif (!DESTINATAIRE) throw new Error('Renseignez DESTINATAIRE dans le nœud « Paramètres ».');\nconst debut = $now.setZone('Africa/Casablanca').startOf('day');\nreturn [{ json: { destinataire: DESTINATAIRE, jours: JOURS, du: debut.toISO(), au: debut.plus({ days: JOURS }).endOf('day').toISO() } }];\n"
+      },
+      "id": "3d09fb7a-f5a3-433c-ad59-2b8f0cbb6378",
+      "name": "Paramètres",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "notes": "Destinataire, période",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "event",
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "value": "primary",
+          "mode": "list",
+          "cachedResultName": "Calendrier principal"
+        },
+        "returnAll": true,
+        "timeMin": "={{ $json.du }}",
+        "timeMax": "={{ $json.au }}",
+        "options": {
+          "query": "doc2action",
+          "orderBy": "startTime"
+        }
+      },
+      "id": "14ff7da7-39c9-46ca-aa79-0efefd5ffc4f",
+      "name": "Lire les échéances à venir",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        440,
+        300
+      ],
+      "notes": "Événements doc2action",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Résumé déterministe (aucun appel à l'IA) : échéances par jour, conflits d'horaire et journées chargées (règles LifeOS)\nconst TZ = 'Africa/Casablanca';\nconst esc = s => (s || '').toString().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst { destinataire, jours } = $('Paramètres').first().json;\nconst ev = $input.all().map(i => i.json)\n  .filter(e => (e.description || '').includes('Créé automatiquement par doc2action') && e.start)\n  .map(e => {\n    const heure = !!e.start.dateTime;\n    const d = DateTime.fromISO(e.start.dateTime || e.start.date, { zone: TZ }).setLocale('fr');\n    return { titre: e.summary || '(sans titre)', d, heure, jour: d.toISODate(), lien: e.htmlLink || '' };\n  })\n  .sort((a, b) => a.d.toMillis() - b.d.toMillis());\nif (!ev.length) return [];      // rien à venir : pas d'e-mail\n\nconst groupe = cle => ev.reduce((m, e) => m.set(cle(e), [...(m.get(cle(e)) || []), e]), new Map());\nconst alertes = [];\nfor (const l of groupe(e => e.heure ? e.d.toMillis() : 'x' + Math.random()).values())\n  if (l.length > 1) alertes.push('Conflit le ' + l[0].d.toFormat('cccc d LLLL à HH:mm') + ' : ' + l.map(e => e.titre).join(' / '));\nconst parJour = groupe(e => e.jour);\nfor (const l of parJour.values())\n  if (l.length >= 3) alertes.push('Journée chargée le ' + l[0].d.toFormat('cccc d LLLL') + ' : ' + l.length + ' échéances');\n\nconst auj = $now.setZone(TZ).toISODate();\nconst n = ev.filter(e => e.jour === auj).length;\nlet html = '<div style=\"font-family:Arial,sans-serif;max-width:600px\"><h2>Vos échéances des ' + jours + ' prochains jours</h2>';\nif (alertes.length) html += '<div style=\"background:#fff4e5;padding:10px 14px;margin-bottom:12px\">' + alertes.map(a => '<p style=\"margin:4px 0\">⚠️ ' + esc(a) + '</p>').join('') + '</div>';\nfor (const [jour, l] of parJour) {\n  html += '<h3 style=\"margin-bottom:4px\">' + l[0].d.toFormat('cccc d LLLL') + (jour === auj ? \" (aujourd'hui)\" : '') + '</h3><ul>';\n  for (const e of l) html += '<li>' + (e.heure ? '<b>' + e.d.toFormat('HH:mm') + '</b> ' : '') + '<a href=\"' + esc(e.lien) + '\">' + esc(e.titre) + '</a></li>';\n  html += '</ul>';\n}\nhtml += '</div>';\nreturn [{ json: { destinataire, html, sujet: ev.length + ' échéance' + (ev.length > 1 ? 's' : '') + ' à venir' + (n ? ', dont ' + n + \" aujourd'hui\" : ''), nb: ev.length, alertes } }];\n"
+      },
+      "id": "1db63bef-e94b-4147-af74-be173bd18de0",
+      "name": "Composer le résumé",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "notes": "Par jour, conflits, journées chargées",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.destinataire }}",
+        "subject": "={{ $json.sujet }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b68e087b-79f3-4a36-ab79-73d861b1f01c",
+      "name": "Envoyer par Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        880,
+        300
+      ],
+      "notes": "E-mail HTML",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Chaque matin à 7 h 30": {
+      "main": [
+        [
+          {
+            "node": "Paramètres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paramètres": {
+      "main": [
+        [
+          {
+            "node": "Lire les échéances à venir",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lire les échéances à venir": {
+      "main": [
+        [
+          {
+            "node": "Composer le résumé",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Composer le résumé": {
+      "main": [
+        [
+          {
+            "node": "Envoyer par Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Casablanca"
+  },
+  "pinData": {}
+}
